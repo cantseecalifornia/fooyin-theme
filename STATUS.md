@@ -126,10 +126,14 @@ Windows его **не содержит**:
 программу — `.github/scripts/setup-build.sh ...` → `Permission denied`. Это было в репозитории
 с самого начала, просто workflow раньше не запускался.
 
-Права исправлены (`git update-index --chmod=+x`, файл `100755`, содержимое не менялось), но
-**задача `linux-x64` по просьбе человека отключена** — весь её блок закомментирован в
-`build.yml`, инструкция по включению обратно записана там же в комментарии. Теперь в workflow
-осталась только задача `windows-x64`.
+Права были исправлены (`git update-index --chmod=+x`), но **в коммит `10921e0` это не попало**:
+в индексе файл снова `100644`. Сейчас это безвредно, потому что задача `linux-x64` **по просьбе
+человека отключена** — весь её блок закомментирован в `build.yml`, инструкция по включению
+обратно записана там же в комментарии. Теперь в workflow осталась только задача `windows-x64`.
+
+**Если Linux-задачу будут включать обратно, сначала повторить `git update-index --chmod=+x
+fooyin-georgia-main/.github/scripts/setup-build.sh`** и убедиться, что `git ls-files -s` показывает
+`100755` уже после коммита, иначе она снова упадёт с `Permission denied`.
 
 ### Что НЕ проверено
 - **Правка с `Qt6Qml.dll` не проверена сборкой.** Ни `RUNTIME_FILES`, ни новая проверка
@@ -153,52 +157,25 @@ Windows его **не содержит**:
 
 ## Карта кода
 
-**Сборка.** `CMakeLists.txt` — в `fooyin-georgia-main/` (корень CMake, не корень git). Workflow — только
-`.github/workflows/build.yml` **в корне репозитория** (в подпапке GitHub его не видит); для `run:` задан
-`defaults.run.working-directory: fooyin-georgia-main`. `create_fooyin_plugin` → `build/fyplugin_georgia.dll`;
-`package_plugin` → `build/fooyin-georgia-windows-x64.fyplugin`; Qt6Qml.dll едет в архив через `RUNTIME_FILES`.
-Размеры — `m_theme->scale()` (дробные) и `scaleI()` (целые).
+**Сборка.** `CMakeLists.txt` — в `fooyin-georgia-main/` (корень CMake, не корень git). Workflow — только `.github/workflows/build.yml` **в корне репозитория** (в подпапке GitHub его не видит); для `run:` задан `defaults.run.working-directory: fooyin-georgia-main`.
+`create_fooyin_plugin` → `build/fyplugin_georgia.dll`; `package_plugin` → `build/fooyin-georgia-windows-x64.fyplugin`; Qt6Qml.dll едет в архив через `RUNTIME_FILES`. Размеры — `m_theme->scale()` (дробные) и `scaleI()` (целые).
 
 **src/ — по строке на файл** (`.h` лежит рядом с `.cpp`):
-- `georgiaplugin.cpp/.h` — вход плагина; **`registerLayout` — в конце `registerWidget` (129)**, JSON
-  `SplitterVertical[GeorgiaTopMenu, GeorgiaMain, GeorgiaLowerBar]`; там же чистит старый `Georgia.fyl`.
-- `georgiatheme.cpp/.h` — состояние темы. **Настройки, меняющие панели:** `m_sidePanel` (по умолчанию
-  `Playlist`), `m_detailsShown`, `m_lyricsShown`, `libraryFullLayout`; плюс `themeKey`, `spinDiscArt`.
-  **Сигнал `panelChanged()`** эмитится из `toggleSidePanel`, `setDetailsShown`, `setLyricsShown`,
-  `setLyricsFullLayout`, `setLibraryFullLayout` (142–223); ещё есть `paletteChanged`, `coverChanged`,
-  `trackChanged`. Методы: `handleTrackChanged`, `requestCover`, `applyCover`, `cycleAlbumArt`,
-  `recomputeColours`, `loadFonts`. Здесь же `enum class SidePanel {Playlist, Library, Biography}`.
-- `topmenuwidget.cpp/.h` — верхнее меню. **`m_buttons` строится в конструкторе (94–104):** `Menu`, пункты
-  `MenuButtons`, `Options`, панельные `Details/Library/Biography/Lyrics/Rating`, `Minimize/Maximize/Close`.
-  Размеры — `layout()` (~433), отрисовка — `paintEvent` (463). **Клик меняет панель в `openMenu(index)`**
-  (индекс по `m_buttons[i].rect.contains(pos)`, ~552, вызов из `mouseReleaseEvent`): `Details` →
-  `setDetailsShown(!detailsShown())`, `Library`/`Biography` → `toggleSidePanel(SidePanel::…)`, `Lyrics` →
-  `setLyricsShown(…)`, `Rating` → меню, `Menu`/`Options` → `setExpanded`/QMenu, системные → `triggerCaption`.
-- `mainpanelwidget.cpp/.h` — центр. **`updatePanels()` (134):** читает `lyricsShown()`, `sidePanel()`,
-  `detailsShown()`, `libraryFullLayout()`; `fullLibrary = showLibrary && libraryFullLayout()` (155); обложка
-  скрыта при `details || fullLibrary` (157); библиотека — весь `rect()` в полном режиме, иначе правая
-  половина (159–160); в конце `placeLyrics()` и `FadeOverlay`. Подписан на `panelChanged` (85).
-  **`resizeEvent` (281)** — раскладка обложка/плейлист: `half = width()/2`, обложка `0,0,half,height`,
-  плейлист и биография `half,0,width-half,height`, детали и проводник — весь `rect()`, библиотека — правая
-  половина либо весь `rect()` при `libraryFullLayout()`.
-- `lowerbarwidget.cpp/.h` — нижняя панель, всё вручную. **Метрики:** `struct Metrics` (в `.h`) заполняется в
-  **`metrics()` (194)**: `seekbarX/W/H/Y`, `btnSize`, `btnSpacing`, `btnY`, `volumeBar`, `edgeMargin`,
-  `textMargin`; высота — `updateFixedHeight()` (189), `setFixedHeight(scaleI(120))`. **Кнопки:**
-  `layoutButtons()` (223); в `paintEvent` (242) вызовы `drawButton(...)` (420–425), сама отрисовка —
-  `drawButton` (453). Текст и seekbar — `paintEvent` (~321, ~395); перемотка — `m_seeking`, `inSeekbar`.
-- `lyricswidget.cpp/.h` — текст песни. **Размытие обложки — `updateBlurredCover()` (476)**, подключено к
-  `m_theme->coverChanged` (84): обложка → 24×24, затем 12×12 → 48×48 (`SmoothTransformation`), растягивается
-  и затемняется; результат — `m_blurred` (`QPixmap`), рисуется в `paintEvent` (~781).
-- `artworkwidget.cpp/.h` — обложка: `updateScaled()` (95), `paintEvent` (157), `resizeEvent` (66),
-  `wheelEvent` (73), `mouseDoubleClickEvent` (83, `cycleAlbumArt`).
-- `colorengine.cpp/.h` — `Palette`, `ColorEngine`: `QJSEngine` выполняет `:/georgia/georgia-colors.js`,
-  `compute(...)` (97) зовёт `georgiaComputeColors`. **Отсюда зависимость от Qt6Qml.dll.**
+- `georgiaplugin.cpp/.h` — вход плагина; **`registerLayout` — в конце `registerWidget` (129)**, JSON `SplitterVertical[GeorgiaTopMenu, GeorgiaMain, GeorgiaLowerBar]`; там же чистит старый `Georgia.fyl`.
+- `georgiatheme.cpp/.h` — состояние темы. **Настройки, меняющие панели:** `m_sidePanel` (по умолчанию `Playlist`), `m_detailsShown`, `m_lyricsShown`, `libraryFullLayout`; плюс `themeKey`, `spinDiscArt`. **Сигнал `panelChanged()`** эмитится из `toggleSidePanel`, `setDetailsShown`, `setLyricsShown`, `setLyricsFullLayout`, `setLibraryFullLayout` (142–223); ещё `paletteChanged`, `coverChanged`, `trackChanged`. Методы: `handleTrackChanged`, `requestCover`, `applyCover`, `cycleAlbumArt`, `recomputeColours`, `loadFonts`. Здесь же `enum class SidePanel {Playlist, Library, Biography}`.
+- `topmenuwidget.cpp/.h` — верхнее меню. **`m_buttons` строится в конструкторе (94–104):** `Menu`, пункты `MenuButtons`, `Options`, панельные `Details/Library/Biography/Lyrics/Rating`, `Minimize/Maximize/Close`. Размеры — `layout()` (~433), отрисовка — `paintEvent` (463). **Клик меняет панель в `openMenu(index)`** (индекс по `m_buttons[i].rect.contains(pos)`, ~552, вызов из `mouseReleaseEvent`): `Details` → `setDetailsShown(!detailsShown())`, `Library`/`Biography` → `toggleSidePanel(SidePanel::…)`, `Lyrics` → `setLyricsShown(…)`, `Rating` → меню, `Menu`/`Options` → `setExpanded`/QMenu, системные → `triggerCaption`.
+- `mainpanelwidget.cpp/.h` — центр. **`updatePanels()` (134):** читает `lyricsShown()`, `sidePanel()`, `detailsShown()`, `libraryFullLayout()`; `fullLibrary = showLibrary && libraryFullLayout()` (155); обложка скрыта при `details || fullLibrary` (157); библиотека — весь `rect()` в полном режиме, иначе правая половина (159–160); в конце `placeLyrics()` и `FadeOverlay`. Подписан на `panelChanged` (85). **`resizeEvent` (281)** — раскладка обложка/плейлист: `half = width()/2`, обложка `0,0,half,height`, плейлист и биография `half,0,width-half,height`, детали и проводник — весь `rect()`, библиотека — правая половина либо весь `rect()` при `libraryFullLayout()`.
+- `lowerbarwidget.cpp/.h` — нижняя панель, всё вручную. **Метрики:** `struct Metrics` (в `.h`) заполняется в **`metrics()` (194)**: `seekbarX/W/H/Y`, `btnSize`, `btnSpacing`, `btnY`, `volumeBar`, `edgeMargin`, `textMargin`; высота — `updateFixedHeight()` (189), `setFixedHeight(scaleI(120))`. **Кнопки:** `layoutButtons()` (223); в `paintEvent` (242) вызовы `drawButton(...)` (420–425), сама отрисовка — `drawButton` (453). Текст и seekbar — `paintEvent` (~321, ~395); перемотка — `m_seeking`, `inSeekbar`.
+- `lyricswidget.cpp/.h` — текст песни. **Размытие обложки — `updateBlurredCover()` (476)**, подключено к `m_theme->coverChanged` (84): обложка → 24×24, затем 12×12 → 48×48 (`SmoothTransformation`), растягивается и затемняется; результат — `m_blurred` (`QPixmap`), рисуется в `paintEvent` (~781).
+- `artworkwidget.cpp/.h` — обложка: `updateScaled()` (95), `paintEvent` (157), `resizeEvent` (66), `wheelEvent` (73), `mouseDoubleClickEvent` (83, `cycleAlbumArt`).
+- `colorengine.cpp/.h` — `Palette`, `ColorEngine`: `QJSEngine` выполняет `:/georgia/georgia-colors.js`, `compute(...)` (97) зовёт `georgiaComputeColors`. **Отсюда зависимость от Qt6Qml.dll.**
 - `colorscheme.cpp/.h` — `SchemeColour`, `extractColourScheme(QImage, maxCount, minChroma)` (81): цвета обложки.
 - `playlistwidget.cpp/.h` — плейлист (1651 строка): строки, обложки, drag&drop, меню, пресеты.
 - `librarywidget.cpp/.h` — библиотека fooyin в оформлении Georgia.
 - `explorerwidget.cpp/.h` — панель Library Explorer (`QWidget`, не `FyWidget`).
 - `detailswidget.cpp/.h` — вкладка Details (`struct GridRow`).
 - `biographywidget.cpp/.h` — биография артиста, текст по сети (`QNetworkAccessManager`).
+
 
 
 
