@@ -1,0 +1,137 @@
+#pragma once
+
+#include <core/track.h>
+#include <gui/fywidget.h>
+
+#include <QHash>
+#include <QPixmap>
+#include <QSet>
+#include <QVariantAnimation>
+
+#include <memory>
+#include <vector>
+
+class QLineEdit;
+
+namespace Fooyin {
+class CoverProvider;
+class CoverRepository;
+class MusicLibrary;
+class TrackSelectionController;
+class WidgetContext;
+} // namespace Fooyin
+
+namespace Fooyin::Georgia {
+class GeorgiaTheme;
+
+/*!
+ * Georgia-ReBORN's Library panel (lib-populate.js): a custom-drawn tree with the 'Clean +|-' nodes,
+ * search box, item counts, now playing highlight and Georgia's library colours.
+ */
+class LibraryWidget : public FyWidget
+{
+    Q_OBJECT
+
+public:
+    LibraryWidget(GeorgiaTheme* theme, MusicLibrary* library, TrackSelectionController* selection,
+                  CoverRepository* covers, QWidget* parent = nullptr);
+    ~LibraryWidget() override;
+
+    [[nodiscard]] QString name() const override;
+    [[nodiscard]] QString layoutName() const override;
+    void saveLayoutData(QJsonObject& layout) override;
+    void loadLayoutData(const QJsonObject& layout) override;
+
+protected:
+    void paintEvent(QPaintEvent* event) override;
+    void resizeEvent(QResizeEvent* event) override;
+    void wheelEvent(QWheelEvent* event) override;
+    void mousePressEvent(QMouseEvent* event) override;
+    void mouseMoveEvent(QMouseEvent* event) override;
+    void mouseDoubleClickEvent(QMouseEvent* event) override;
+    void leaveEvent(QEvent* event) override;
+    void contextMenuEvent(QContextMenuEvent* event) override;
+    void keyPressEvent(QKeyEvent* event) override;
+
+private:
+    enum class View : uint8_t
+    {
+        Artist = 0,
+        AlbumArtist,
+        AlbumArtistAlbum,
+        Album,
+        Genre,
+        Year,
+        Label,
+    };
+
+    struct Node
+    {
+        QString name;
+        int level{0};
+        Node* parent{nullptr};
+        std::vector<std::unique_ptr<Node>> children;
+        std::vector<int> tracks; // indexes into m_tracks
+        bool expanded{false};
+        bool leaf{false};
+    };
+
+    // album art grid (libSet.albumArtShow, labels at the bottom)
+    struct Album
+    {
+        QString title;
+        QString artist;
+        std::vector<int> tracks;
+    };
+    void buildAlbums();
+    [[nodiscard]] int gridColumns() const;
+    [[nodiscard]] double cellWidth() const;
+    [[nodiscard]] double cellHeight() const;
+    [[nodiscard]] int albumAt(const QPoint& pos) const;
+    [[nodiscard]] double contentHeight() const;
+    void paintGrid(QPainter& p);
+    [[nodiscard]] QPixmap albumCover(int index);
+    void selectAlbum(int index);
+
+    void reload();
+    void rebuild();
+    void flatten();
+    void flattenNode(Node* node);
+    [[nodiscard]] QStringList pathFor(const Track& track) const;
+    [[nodiscard]] QString leafName(const Track& track) const;
+    [[nodiscard]] int rowHeight() const;
+    [[nodiscard]] int searchHeight() const;
+    [[nodiscard]] int rowAt(const QPoint& pos) const;
+    [[nodiscard]] TrackList tracksOf(const Node* node) const;
+    [[nodiscard]] bool containsPlaying(const Node* node) const;
+    void setScroll(double value, bool animate);
+    void toggle(Node* node);
+    void select(Node* node);
+    void play(Node* node);
+
+    GeorgiaTheme* m_theme;
+    MusicLibrary* m_library;
+    TrackSelectionController* m_selection;
+    WidgetContext* m_context;
+    QLineEdit* m_search;
+
+    View m_view{View::Artist};
+    TrackList m_tracks;
+    std::unique_ptr<Node> m_root;
+    std::vector<Node*> m_rows;
+    Node* m_selected{nullptr};
+    int m_hover{-1};
+    double m_scroll{0};
+    double m_scrollTarget{0};
+    QVariantAnimation* m_scrollAnim{nullptr};
+    int m_playingId{-1};
+
+    bool m_grid{true};
+    std::vector<Album> m_albums;
+    int m_selectedAlbum{-1};
+    int m_hoverAlbum{-1};
+    CoverProvider* m_coverProvider;
+    QHash<QString, QPixmap> m_covers;
+    QSet<QString> m_coverRequests;
+};
+} // namespace Fooyin::Georgia

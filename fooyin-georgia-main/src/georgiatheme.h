@@ -1,0 +1,155 @@
+#pragma once
+
+#include "colorengine.h"
+
+#include <core/player/playerdefs.h>
+#include <core/track.h>
+
+#include <QFont>
+#include <QObject>
+#include <QPixmap>
+
+#include <memory>
+
+namespace Fooyin {
+class CoverProvider;
+class CoverRepository;
+class PlayerController;
+class PlaylistHandler;
+class SettingsManager;
+} // namespace Fooyin
+
+namespace Fooyin::Georgia {
+/*!
+ * Shared state for all Georgia widgets: the current track, its album art and the
+ * colour palette produced by Georgia-ReBORN's colour engine.
+ */
+class GeorgiaTheme : public QObject
+{
+    Q_OBJECT
+
+public:
+    enum class Res : uint8_t
+    {
+        HD,
+        QHD,
+        UHD
+    };
+
+    GeorgiaTheme(PlayerController* playerController, CoverRepository* coverRepository, SettingsManager* settings,
+                 QObject* parent = nullptr);
+    ~GeorgiaTheme() override;
+
+    [[nodiscard]] PlayerController* player() const;
+    void setPlaylistHandler(PlaylistHandler* handler);
+    [[nodiscard]] QString playingPlaylistName() const;
+    [[nodiscard]] SettingsManager* settings() const;
+    [[nodiscard]] const Palette& palette() const;
+    [[nodiscard]] const QPixmap& cover() const;
+    //! Georgia's album art cycling (albumArtCycleMouseWheel): other images in the album folder
+    void cycleAlbumArt(int step);
+    //! MainUI.loadFlagImage: ISO code or country name -> embedded flag image ("" when unknown)
+    static QString countryFlagPath(const QString& country);
+    //! The colour Georgia's engine would pick as primary (pl.col.row_nowplaying_bg) for an image
+    [[nodiscard]] QColor primaryColourFor(const QImage& image) const;
+
+    // Georgia's Theme / Style / Brightness options (grSet.theme, grSet.style*, grSet.themeBrightness)
+    static const QStringList& themeKeys();
+    static const QStringList& themeNames();
+    static const QStringList& styleKeys();  // colour styles (the drawing styles bevel/blend/gradient aren't ported)
+    static const QStringList& styleNames();
+    [[nodiscard]] QString themeKey() const;
+    void setThemeKey(const QString& key);
+    [[nodiscard]] QString styleKey() const; // empty: Default
+    void setStyleKey(const QString& key);
+    [[nodiscard]] bool nightStyle() const;
+    void setNightStyle(bool night);
+    [[nodiscard]] int themeBrightness() const; // 0: default
+    void setThemeBrightness(int percent);
+    [[nodiscard]] QVariantMap colourSettings() const;
+    [[nodiscard]] const Track& track() const;
+    [[nodiscard]] bool isPlaying() const;
+
+    // * Panel state (grm.ui.displayDetails / displayLibrary / displayBiography) * //
+    enum class SidePanel : uint8_t
+    {
+        Playlist,
+        Library,
+        Biography
+    };
+    [[nodiscard]] SidePanel sidePanel() const;
+    void toggleSidePanel(SidePanel panel); // Buttons.topLibrary / topBiography
+    [[nodiscard]] bool detailsShown() const;
+    void setDetailsShown(bool shown);
+    [[nodiscard]] bool lyricsShown() const; // grm.ui.displayLyrics
+    void setLyricsShown(bool shown);
+
+    // grSet.spinDiscArt (persisted in fooyin.conf as Georgia/SpinDiscArt)
+    [[nodiscard]] bool spinDiscArt() const;
+    void setSpinDiscArt(bool spin);
+
+    // grSet.lyricsLayout: true = 'full' (own panel), false = 'normal' (over the album art)
+    [[nodiscard]] bool lyricsFullLayout() const;
+    void setLyricsFullLayout(bool full);
+    // lyrics look: modern (blurred cover, left-aligned) or Georgia's classic
+    // grSet.libraryLayout: 'full' (whole panel) or 'normal' (beside the album art)
+    [[nodiscard]] bool libraryFullLayout() const;
+    void setLibraryFullLayout(bool full);
+    [[nodiscard]] bool lyricsModern() const;
+    void setLyricsModern(bool modern);
+    // fetch missing lyrics from LRCLIB
+    [[nodiscard]] bool lyricsOnline() const;
+    void setLyricsOnline(bool online);
+
+    // * Georgia metrics helpers (gr-helpers.js SCALE / HD_QHD_4K) * //
+    [[nodiscard]] Res resolution() const;
+    [[nodiscard]] double scale(double val) const;
+    [[nodiscard]] int scaleI(double val) const;
+    [[nodiscard]] double hdQhd4k(double hd, double qhd, double uhd) const;
+
+    // Georgia's Font(name, size): pixel size scaled like SCALE().
+    [[nodiscard]] QFont font(const QString& family, const QString& style, double size, bool bold = false) const;
+    [[nodiscard]] QFont helvetica(const QString& weight, double size) const; // weight: "45 Light", "65 Medium" ...
+    [[nodiscard]] QFont symbols(double size) const;
+    [[nodiscard]] bool fontsAvailable() const;
+
+Q_SIGNALS:
+    void paletteChanged();
+    void coverChanged();
+    void trackChanged();
+    void panelChanged();
+    //! Library Explorer requests (from the library panel or the top menu)
+    void explorerArtistRequested(const QString& artist);
+    void explorerAlbumRequested(const Fooyin::Track& track);
+    void explorerNowPlayingRequested(bool album);
+    void spinDiscArtChanged();
+
+private:
+    void loadFonts();
+    void handleTrackChanged(const Track& track);
+    void handlePlayState(Player::PlayState state);
+    void requestCover(const Track& track);
+    void applyCover(const QPixmap& cover, int generation);
+    void recomputeColours();
+
+    PlayerController* m_player;
+    PlaylistHandler* m_playlistHandler{nullptr};
+    SettingsManager* m_settings;
+    CoverProvider* m_coverProvider;
+    std::unique_ptr<ColorEngine> m_engine;
+
+    Track m_track;
+    QPixmap m_cover;
+    QPixmap m_mainCover;       // the cover the colours come from
+    QStringList m_artList;     // images in the album folder
+    int m_artIndex{-1};        // -1: main cover
+    std::vector<SchemeColour> m_scheme;
+    Palette m_palette;
+    bool m_playing{false};
+    int m_generation{0};
+    bool m_fontsLoaded{false};
+    bool m_detailsShown{false};
+    SidePanel m_sidePanel{SidePanel::Playlist};
+    bool m_lyricsShown{false};
+};
+} // namespace Fooyin::Georgia

@@ -1,0 +1,5 @@
+cmake_minimum_required(VERSION 3.22)
+project(qjstest LANGUAGES CXX)
+find_package(Qt6 REQUIRED COMPONENTS Core Qml)
+add_executable(qjstest main.cpp)
+target_link_libraries(qjstest Qt6::Core Qt6::Qml)

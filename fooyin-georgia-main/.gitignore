@@ -1,0 +1,5 @@
+build/
+build-*/
+tools/node_modules/
+tools/qjstest/build/
+*.part

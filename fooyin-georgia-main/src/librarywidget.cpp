@@ -1,0 +1,961 @@
+#include "librarywidget.h"
+
+#include "georgiatheme.h"
+
+#include <utils/settings/settingsmanager.h>
+
+#include <core/library/musiclibrary.h>
+#include <core/player/playercontroller.h>
+#include <gui/coverprovider.h>
+#include <gui/trackselectioncontroller.h>
+#include <utils/actions/widgetcontext.h>
+
+#include <QActionGroup>
+#include <QCollator>
+#include <QContextMenuEvent>
+#include <QJsonObject>
+#include <QKeyEvent>
+#include <QLineEdit>
+#include <QMap>
+#include <QMenu>
+#include <QPainter>
+#include <QRegularExpression>
+#include <QTimer>
+
+using namespace Qt::StringLiterals;
+
+namespace {
+const QString PlusLarge{QChar{0xE109}};  // RebornSymbols.PlusLarge (Segoe UI Symbol)
+const QString MinusLarge{QChar{0xE108}}; // RebornSymbols.MinusLarge
+
+QString orUnknown(const QString& value)
+{
+    return value.trimmed().isEmpty() ? u"?"_s : value;
+}
+} // namespace
+
+namespace Fooyin::Georgia {
+LibraryWidget::LibraryWidget(GeorgiaTheme* theme, MusicLibrary* library, TrackSelectionController* selection,
+                             CoverRepository* covers, QWidget* parent)
+    : FyWidget{parent}
+    , m_theme{theme}
+    , m_library{library}
+    , m_selection{selection}
+    , m_context{new WidgetContext(this, Context{Id{"Georgia.Library"}.append(id())}, this)}
+    , m_search{new QLineEdit(this)}
+    , m_coverProvider{new CoverProvider(covers, this)}
+{
+    m_coverProvider->setUsePlaceholder(false);
+    m_grid = m_theme->settings()->fileValue(u"Georgia/LibraryGrid"_s, true).toBool();
+    setAttribute(Qt::WA_OpaquePaintEvent);
+    setMouseTracking(true);
+    setFocusPolicy(Qt::StrongFocus);
+
+    m_search->setPlaceholderText(tr("Search"));
+    m_search->setClearButtonEnabled(true);
+    m_search->setFrame(false);
+    auto* searchTimer = new QTimer(this);
+    searchTimer->setSingleShot(true);
+    searchTimer->setInterval(250);
+    QObject::connect(m_search, &QLineEdit::textChanged, searchTimer, qOverload<>(&QTimer::start));
+    QObject::connect(searchTimer, &QTimer::timeout, this, &LibraryWidget::rebuild);
+
+    m_scrollAnim = new QVariantAnimation(this);
+    m_scrollAnim->setDuration(300);
+    m_scrollAnim->setEasingCurve(QEasingCurve::OutCubic);
+    QObject::connect(m_scrollAnim, &QVariantAnimation::valueChanged, this, [this](const QVariant& v) {
+        m_scroll = v.toDouble();
+        update();
+    });
+
+    const auto reloadLater = [this]() { QTimer::singleShot(0, this, &LibraryWidget::reload); };
+    QObject::connect(m_library, &MusicLibrary::tracksLoaded, this, reloadLater);
+    QObject::connect(m_library, &MusicLibrary::tracksAdded, this, reloadLater);
+    QObject::connect(m_library, &MusicLibrary::tracksDeleted, this, reloadLater);
+    QObject::connect(m_library, &MusicLibrary::tracksMetadataChanged, this, reloadLater);
+    QObject::connect(m_theme, &GeorgiaTheme::paletteChanged, this, [this]() {
+        const Palette& pal = m_theme->palette();
+        QPalette qp        = m_search->palette();
+        qp.setColor(QPalette::Base, pal.l(u"bg"_s, pal.p(u"bg"_s)));
+        qp.setColor(QPalette::Text, pal.l(u"search"_s, pal.p(u"row_title_normal"_s)));
+        QColor placeholder = pal.l(u"search"_s, pal.p(u"row_title_normal"_s));
+        placeholder.setAlphaF(0.6F);
+        qp.setColor(QPalette::PlaceholderText, placeholder);
+        m_search->setPalette(qp);
+        update();
+    });
+    QObject::connect(m_theme, &GeorgiaTheme::trackChanged, this, [this]() {
+        m_playingId = m_theme->track().isValid() ? m_theme->track().id() : -1;
+        update();
+    });
+    m_search->setFont(m_theme->font(u"Segoe UI"_s, {}, m_theme->hdQhd4k(12, 14, 14)));
+
+    reload();
+}
+
+LibraryWidget::~LibraryWidget() = default;
+
+QString LibraryWidget::name() const
+{
+    return u"Georgia Library"_s;
+}
+
+QString LibraryWidget::layoutName() const
+{
+    return u"GeorgiaLibrary"_s;
+}
+
+void LibraryWidget::saveLayoutData(QJsonObject& layout)
+{
+    layout["View"_L1] = static_cast<int>(m_view);
+}
+
+void LibraryWidget::loadLayoutData(const QJsonObject& layout)
+{
+    m_view = static_cast<View>(std::clamp(layout.value("View"_L1).toInt(0), 0, 6));
+    rebuild();
+}
+
+// row.h = CalcTextHeight + SCALE(verticalPad 5)
+int LibraryWidget::rowHeight() const
+{
+    const QFont font = m_theme->font(u"Segoe UI"_s, {}, m_theme->hdQhd4k(12, 14, 14));
+    return static_cast<int>(std::round(QFontMetricsF{font}.height() + m_theme->scale(5)));
+}
+
+int LibraryWidget::searchHeight() const
+{
+    return rowHeight() + m_theme->scaleI(14);
+}
+
+void LibraryWidget::resizeEvent(QResizeEvent* event)
+{
+    FyWidget::resizeEvent(event);
+    const int margin = m_theme->scaleI(20);
+    m_search->setGeometry(margin, m_theme->scaleI(6), width() - margin * 2, rowHeight());
+}
+
+void LibraryWidget::reload()
+{
+    m_tracks = m_library->tracks();
+    rebuild();
+}
+
+// The default views of Georgia's library (lib-panel.js getViews)
+QStringList LibraryWidget::pathFor(const Track& t) const
+{
+    switch(m_view) {
+        case View::AlbumArtist:
+            return {orUnknown(t.effectiveAlbumArtist()), orUnknown(t.album())};
+        case View::AlbumArtistAlbum:
+            return {orUnknown(t.effectiveAlbumArtist()) + u" - "_s + orUnknown(t.album())};
+        case View::Album:
+            return {orUnknown(t.album()) + u" - "_s + orUnknown(t.effectiveAlbumArtist())};
+        case View::Genre:
+            return {orUnknown(t.genres().isEmpty() ? QString{} : t.genres().front()),
+                    orUnknown(t.effectiveAlbumArtist()) + u" - "_s + orUnknown(t.album())};
+        case View::Year:
+            return {orUnknown(t.year() > 0 ? QString::number(t.year()) : QString{}),
+                    orUnknown(t.effectiveAlbumArtist()) + u" - "_s + orUnknown(t.album())};
+        case View::Label: {
+            const QStringList labels = t.metaValues(u"LABEL"_s);
+            return {orUnknown(labels.isEmpty() ? QString{} : labels.front()), orUnknown(t.effectiveAlbumArtist()),
+                    orUnknown(t.album())};
+        }
+        case View::Artist:
+        default:
+            return {orUnknown(t.artists().isEmpty() ? QString{} : t.artists().front()), orUnknown(t.album())};
+    }
+}
+
+// [$ifgreater(%totaldiscs%,1,[%discnumber%.],)%tracknumber%. ][%track artist% - ]%title%
+QString LibraryWidget::leafName(const Track& t) const
+{
+    QString name;
+    if(t.discTotal().toInt() > 1 && !t.discNumber().isEmpty()) {
+        name += t.discNumber() + u"."_s;
+    }
+    if(!t.trackNumber().isEmpty()) {
+        name += t.trackNumber().rightJustified(2, u'0') + u". "_s;
+    }
+    const QString artist = t.artists().join(u", "_s);
+    if(!t.albumArtists().isEmpty() && !artist.isEmpty() && artist != t.albumArtists().join(u", "_s)) {
+        name += artist + u" - "_s;
+    }
+    return name + t.effectiveTitle();
+}
+
+void LibraryWidget::rebuild()
+{
+    // keep the expanded paths across rebuilds
+    QSet<QString> expanded;
+    std::function<void(Node*, const QString&)> collect = [&](Node* n, const QString& path) {
+        if(n->expanded) {
+            expanded.insert(path);
+        }
+        for(auto& c : n->children) {
+            collect(c.get(), path + u"\x1f"_s + c->name);
+        }
+    };
+    if(m_root) {
+        collect(m_root.get(), {});
+    }
+
+    const QString filter = m_search->text().trimmed();
+    m_root               = std::make_unique<Node>();
+    m_root->name         = tr("All Music");
+    m_root->expanded     = true;
+
+    QCollator collator;
+    collator.setNumericMode(true);
+    collator.setCaseSensitivity(Qt::CaseInsensitive);
+
+    std::vector<int> order(m_tracks.size());
+    for(int i{0}; i < static_cast<int>(m_tracks.size()); ++i) {
+        order[i] = i;
+    }
+    std::ranges::stable_sort(order, [&](int a, int b) {
+        const Track& ta = m_tracks[a];
+        const Track& tb = m_tracks[b];
+        const QStringList pa = pathFor(ta);
+        const QStringList pb = pathFor(tb);
+        for(qsizetype k{0}; k < std::min(pa.size(), pb.size()); ++k) {
+            if(const int c = collator.compare(pa[k], pb[k]); c != 0) {
+                return c < 0;
+            }
+        }
+        if(ta.discNumber().toInt() != tb.discNumber().toInt()) {
+            return ta.discNumber().toInt() < tb.discNumber().toInt();
+        }
+        return ta.trackNumber().toInt() < tb.trackNumber().toInt();
+    });
+
+    for(const int i : order) {
+        const Track& t = m_tracks[i];
+        if(!filter.isEmpty()) {
+            const QString hay = t.artists().join(u" "_s) + u" "_s + t.albumArtists().join(u" "_s) + u" "_s + t.album()
+                              + u" "_s + t.title() + u" "_s + t.genres().join(u" "_s);
+            if(!hay.contains(filter, Qt::CaseInsensitive)) {
+                continue;
+            }
+        }
+        Node* node = m_root.get();
+        node->tracks.push_back(i);
+        for(const QString& part : pathFor(t)) {
+            Node* child{nullptr};
+            if(!node->children.empty() && node->children.back()->name == part) {
+                child = node->children.back().get();
+            }
+            if(!child) {
+                auto created    = std::make_unique<Node>();
+                created->name   = part;
+                created->level  = node->level + 1;
+                created->parent = node;
+                child           = created.get();
+                node->children.push_back(std::move(created));
+            }
+            child->tracks.push_back(i);
+            node = child;
+        }
+        auto leaf    = std::make_unique<Node>();
+        leaf->name   = leafName(t);
+        leaf->level  = node->level + 1;
+        leaf->parent = node;
+        leaf->leaf   = true;
+        leaf->tracks = {i};
+        node->children.push_back(std::move(leaf));
+    }
+
+    // restore expansion (searching expands the first level for convenience)
+    std::function<void(Node*, const QString&)> restore = [&](Node* n, const QString& path) {
+        if(expanded.contains(path) || (!filter.isEmpty() && n->level == 0)) {
+            n->expanded = true;
+        }
+        for(auto& c : n->children) {
+            restore(c.get(), path + u"\x1f"_s + c->name);
+        }
+    };
+    restore(m_root.get(), {});
+    m_root->expanded = true;
+    m_selected       = nullptr;
+    buildAlbums();
+    flatten();
+}
+
+// Albums for the grid. Same grouping as the playlist: album artist + album when tagged,
+// otherwise folder + album (so "feat." tracks don't split an album). Search applies.
+void LibraryWidget::buildAlbums()
+{
+    m_albums.clear();
+    m_selectedAlbum = -1;
+    static const QRegularExpression feat{uR"(\s*[\(\[]?\s*\b(feat\.?|ft\.?|featuring)\s.*$)"_s,
+                                         QRegularExpression::CaseInsensitiveOption};
+    QHash<QString, int> index;
+    std::function<void(Node*)> walk = [&](Node* n) {
+        if(n->leaf) {
+            const Track& t    = m_tracks[n->tracks.front()];
+            const QString key = t.albumArtists().isEmpty() ? u"dir|"_s + t.directory() + u"|"_s + t.album()
+                                                           : u"aa|"_s + t.albumArtists().join(u","_s) + u"|"_s + t.album();
+            auto it = index.find(key);
+            if(it == index.end()) {
+                QString artist = t.albumArtists().isEmpty() ? t.artist() : t.albumArtists().join(u", "_s);
+                artist.remove(feat);
+                it = index.insert(key, static_cast<int>(m_albums.size()));
+                m_albums.push_back({orUnknown(t.album()), orUnknown(artist.trimmed()), {}});
+            }
+            m_albums[*it].tracks.push_back(n->tracks.front());
+            return;
+        }
+        for(auto& c : n->children) {
+            walk(c.get());
+        }
+    };
+    if(m_root) {
+        walk(m_root.get());
+    }
+    QCollator collator;
+    collator.setNumericMode(true);
+    collator.setCaseSensitivity(Qt::CaseInsensitive);
+    std::ranges::stable_sort(m_albums, [&collator](const Album& a, const Album& b) {
+        if(const int c = collator.compare(a.artist, b.artist); c != 0) {
+            return c < 0;
+        }
+        return collator.compare(a.title, b.title) < 0;
+    });
+}
+
+// lib-images.js metrics: blockWidth = row.h * 4 * 1.5 ('Regular'), columns fill the width, gap shared out
+double LibraryWidget::cellWidth() const
+{
+    const double block  = rowHeight() * 4 * 1.5;
+    const double panelW = width() - m_theme->scale(40);
+    const int columns   = std::max(1, static_cast<int>(panelW / block));
+    return std::floor(panelW / columns);
+}
+
+int LibraryWidget::gridColumns() const
+{
+    return std::max(1, static_cast<int>((width() - m_theme->scale(40)) / cellWidth()));
+}
+
+double LibraryWidget::cellHeight() const
+{
+    // cover + two label lines (album, artist)
+    return cellWidth() + rowHeight() * 2.2;
+}
+
+double LibraryWidget::contentHeight() const
+{
+    if(!m_grid) {
+        return static_cast<double>(m_rows.size()) * rowHeight();
+    }
+    const int rows = (static_cast<int>(m_albums.size()) + gridColumns() - 1) / gridColumns();
+    return rows * cellHeight() + m_theme->scale(10);
+}
+
+int LibraryWidget::albumAt(const QPoint& pos) const
+{
+    if(pos.y() < searchHeight()) {
+        return -1;
+    }
+    const double x0  = m_theme->scale(20);
+    const int column = static_cast<int>(std::floor((pos.x() - x0) / cellWidth()));
+    const int row    = static_cast<int>(std::floor((pos.y() - searchHeight() + m_scroll) / cellHeight()));
+    if(column < 0 || column >= gridColumns() || row < 0) {
+        return -1;
+    }
+    const int idx = row * gridColumns() + column;
+    return idx < static_cast<int>(m_albums.size()) ? idx : -1;
+}
+
+QPixmap LibraryWidget::albumCover(int index)
+{
+    const Album& album = m_albums[index];
+    const Track& t     = m_tracks[album.tracks.front()];
+    const QString key  = t.albumHash() + t.directory();
+    if(const auto it = m_covers.constFind(key); it != m_covers.cend()) {
+        return *it;
+    }
+    if(!m_coverRequests.contains(key)) {
+        m_coverRequests.insert(key);
+        const int size = static_cast<int>(cellWidth() * devicePixelRatioF());
+        m_coverProvider->trackCoverThumbnailAsync(t, QSize{size, size}).then(this, [this, key](const QPixmap& pix) {
+            m_covers.insert(key, pix);
+            update();
+        });
+    }
+    return {};
+}
+
+void LibraryWidget::selectAlbum(int index)
+{
+    m_selectedAlbum = index;
+    if(index >= 0) {
+        TrackSelection selection;
+        for(const int i : m_albums[index].tracks) {
+            selection.tracks.push_back(m_tracks[i]);
+        }
+        m_selection->changeSelectedTracks(m_context, selection);
+    }
+    update();
+}
+
+void LibraryWidget::paintGrid(QPainter& p)
+{
+    const Palette& pal  = m_theme->palette();
+    const int sh        = searchHeight();
+    const double cw     = cellWidth();
+    const double ch     = cellHeight();
+    const int columns   = gridColumns();
+    const double pad    = std::round(cw * 0.06);
+    const double im     = cw - pad * 2;
+    const double x0     = m_theme->scale(20);
+    const QFont grpFont = m_theme->font(u"Segoe UI"_s, u"Semibold"_s, m_theme->hdQhd4k(12, 14, 14));
+    const QFont lotFont = m_theme->font(u"Segoe UI"_s, {}, m_theme->hdQhd4k(12, 14, 14) - 1);
+    const QFontMetricsF grpFm{grpFont};
+    const QFontMetricsF lotFm{lotFont};
+
+    p.save();
+    p.setClipRect(QRect{0, sh, width(), height() - sh});
+    p.setRenderHint(QPainter::SmoothPixmapTransform);
+    const int firstRow = std::max(0, static_cast<int>(std::floor(m_scroll / ch)));
+    for(int i{firstRow * columns}; i < static_cast<int>(m_albums.size()); ++i) {
+        const int row   = i / columns;
+        const int col   = i % columns;
+        const double x  = x0 + col * cw;
+        const double y  = sh + row * ch - m_scroll + m_theme->scale(6);
+        if(y > height()) {
+            break;
+        }
+        const Album& album = m_albums[i];
+        const bool playing = std::ranges::any_of(album.tracks, [this](int t) { return m_tracks[t].id() == m_playingId; });
+        const bool selected = i == m_selectedAlbum;
+        const bool hovered  = i == m_hoverAlbum;
+        const QRectF cell{x, y, cw, ch};
+
+        // drawSelBg: now playing / selection background behind the cell
+        if(playing) {
+            p.fillRect(cell, pal.l(u"nowPlayingBg"_s, pal.p(u"row_nowplaying_bg"_s)));
+        }
+        if(selected) {
+            p.fillRect(cell, pal.l(u"nowPlayingBg"_s, pal.p(u"row_nowplaying_bg"_s)));
+            p.setPen(QPen{pal.l(u"selectionFrame"_s, pal.p(u"row_selection_frame"_s)), 1});
+            p.setBrush(Qt::NoBrush);
+            p.drawRect(cell.adjusted(0.5, 0.5, -0.5, -0.5));
+        }
+
+        // cover (square, centred crop) with a soft drop shadow (dropGrad)
+        const QRectF imgRect{x + pad, y + pad, im, im};
+        const QPixmap cover = albumCover(i);
+        QLinearGradient right{imgRect.right(), 0, imgRect.right() + 4, 0};
+        right.setColorAt(0, QColor{0, 0, 0, 56});
+        right.setColorAt(1, QColor{0, 0, 0, 0});
+        p.fillRect(QRectF{imgRect.right(), imgRect.top() + 2, 4, imgRect.height()}, right);
+        QLinearGradient bottom{0, imgRect.bottom(), 0, imgRect.bottom() + 4};
+        bottom.setColorAt(0, QColor{0, 0, 0, 56});
+        bottom.setColorAt(1, QColor{0, 0, 0, 0});
+        p.fillRect(QRectF{imgRect.left() + 2, imgRect.bottom(), imgRect.width(), 4}, bottom);
+        if(!cover.isNull()) {
+            const QSizeF src  = cover.size();
+            const double side = std::min(src.width(), src.height());
+            p.drawPixmap(imgRect, cover, QRectF{(src.width() - side) / 2, (src.height() - side) / 2, side, side});
+        }
+        else {
+            p.fillRect(imgRect, pal.l(u"rowStripes"_s, pal.p(u"row_stripes_bg"_s)));
+            p.setFont(m_theme->symbols(im * 0.3));
+            p.setPen(pal.l(u"count"_s, pal.p(u"row_title_normal"_s)));
+            p.drawText(imgRect, Qt::AlignCenter, QString{QChar{0xF001}}); // MusicNote stub
+        }
+        if(hovered && !selected) {
+            p.setPen(QPen{pal.l(u"hoverFrame"_s, pal.p(u"row_selection_frame"_s)), 1});
+            p.setBrush(Qt::NoBrush);
+            p.drawRect(imgRect.adjusted(-0.5, -0.5, 0.5, 0.5));
+        }
+
+        // labels (albumArtLabelType 1: bottom) - album (group) and artist (lot)
+        const double ly = imgRect.bottom() + m_theme->scale(6);
+        p.setFont(grpFont);
+        p.setPen(playing ? pal.l(u"text_nowp"_s, pal.p(u"row_title_playing"_s))
+                         : (hovered || selected) ? pal.l(u"text_h"_s, pal.p(u"row_title_selected"_s))
+                                                 : pal.l(u"text"_s, pal.p(u"row_title_normal"_s)));
+        p.drawText(QRectF{imgRect.left(), ly, im, grpFm.height()}, Qt::AlignHCenter | Qt::AlignTop,
+                   grpFm.elidedText(album.title, Qt::ElideRight, im));
+        p.setFont(lotFont);
+        QColor lot = pal.l(u"text"_s, pal.p(u"row_title_normal"_s));
+        lot.setAlphaF(0.75F);
+        p.setPen(lot);
+        p.drawText(QRectF{imgRect.left(), ly + grpFm.height(), im, lotFm.height()}, Qt::AlignHCenter | Qt::AlignTop,
+                   lotFm.elidedText(album.artist, Qt::ElideRight, im));
+    }
+    p.restore();
+}
+
+void LibraryWidget::flatten()
+{
+    m_rows.clear();
+    if(m_root) {
+        flattenNode(m_root.get());
+    }
+    const double maxScroll = std::max(0.0, contentHeight() - (height() - searchHeight()));
+    m_scroll               = std::clamp(m_scroll, 0.0, maxScroll);
+    m_scrollTarget         = m_scroll;
+    update();
+}
+
+void LibraryWidget::flattenNode(Node* node)
+{
+    m_rows.push_back(node);
+    if(node->expanded) {
+        for(auto& c : node->children) {
+            flattenNode(c.get());
+        }
+    }
+}
+
+TrackList LibraryWidget::tracksOf(const Node* node) const
+{
+    TrackList list;
+    list.reserve(node->tracks.size());
+    for(const int i : node->tracks) {
+        list.push_back(m_tracks[i]);
+    }
+    return list;
+}
+
+bool LibraryWidget::containsPlaying(const Node* node) const
+{
+    if(m_playingId < 0 || node == m_root.get()) {
+        return false;
+    }
+    return std::ranges::any_of(node->tracks, [this](int i) { return m_tracks[i].id() == m_playingId; });
+}
+
+int LibraryWidget::rowAt(const QPoint& pos) const
+{
+    if(pos.y() < searchHeight()) {
+        return -1;
+    }
+    const int row = static_cast<int>(std::floor((pos.y() - searchHeight() + m_scroll) / rowHeight()));
+    return row >= 0 && row < static_cast<int>(m_rows.size()) ? row : -1;
+}
+
+void LibraryWidget::setScroll(double value, bool animate)
+{
+    const double maxScroll = std::max(0.0, contentHeight() - (height() - searchHeight()));
+    m_scrollTarget         = std::clamp(value, 0.0, maxScroll);
+    m_scrollAnim->stop();
+    if(animate) {
+        m_scrollAnim->setStartValue(m_scroll);
+        m_scrollAnim->setEndValue(m_scrollTarget);
+        m_scrollAnim->start();
+    }
+    else {
+        m_scroll = m_scrollTarget;
+        update();
+    }
+}
+
+void LibraryWidget::toggle(Node* node)
+{
+    if(!node || node->leaf) {
+        return;
+    }
+    node->expanded = !node->expanded;
+    flatten();
+}
+
+void LibraryWidget::select(Node* node)
+{
+    m_selected = node;
+    if(node) {
+        TrackSelection selection;
+        selection.tracks = tracksOf(node);
+        m_selection->changeSelectedTracks(m_context, selection);
+    }
+    update();
+}
+
+// double click: play the group (Georgia sends to the library playlist and plays)
+void LibraryWidget::play(Node* node)
+{
+    if(!node || node->tracks.empty()) {
+        return;
+    }
+    m_selection->startPlayback(tracksOf(node), 0);
+}
+
+void LibraryWidget::paintEvent(QPaintEvent* /*event*/)
+{
+    QPainter p{this};
+    p.setRenderHint(QPainter::TextAntialiasing);
+    const Palette& pal = m_theme->palette();
+    const QColor bg    = pal.l(u"bg"_s, pal.p(u"bg"_s));
+    p.fillRect(rect(), bg);
+
+    // search box underline (lib.ui.col.s_line)
+    const int sh = searchHeight();
+    p.fillRect(QRect{m_theme->scaleI(20), m_search->geometry().bottom() + 2, width() - m_theme->scaleI(40), 1},
+               pal.l(u"s_line"_s, pal.p(u"header_line_normal"_s)));
+
+    if(m_tracks.empty()) {
+        p.setFont(m_theme->font(u"Segoe UI"_s, {}, m_theme->hdQhd4k(12, 14, 14)));
+        p.setPen(pal.l(u"text"_s, pal.p(u"row_title_normal"_s)));
+        p.drawText(rect().adjusted(0, sh, 0, 0), Qt::AlignCenter, tr("Nothing found\n\nAdd a library in fooyin's settings"));
+        return;
+    }
+
+    if(m_grid) {
+        paintGrid(p);
+        const double contentH = contentHeight();
+        const double viewH    = height() - sh;
+        if(contentH > viewH && (underMouse() || m_scrollAnim->state() == QAbstractAnimation::Running)) {
+            const double thumbH = std::max(m_theme->scale(20), viewH * viewH / contentH);
+            const double thumbY = sh + (viewH - thumbH) * (m_scroll / (contentH - viewH));
+            p.fillRect(QRectF{width() - m_theme->scale(8), thumbY, m_theme->scale(6), thumbH},
+                       pal.l(u"sbarNormal"_s, pal.p(u"sbar_thumb_normal"_s)));
+        }
+        return;
+    }
+
+    const QFont font      = m_theme->font(u"Segoe UI"_s, {}, m_theme->hdQhd4k(12, 14, 14));
+    const QFont countFont = m_theme->font(u"Segoe UI"_s, {}, m_theme->hdQhd4k(12, 14, 14) - 2);
+    const QFont iconFont  = m_theme->font(u"Segoe UI Symbol"_s, {}, 7);
+    const QFontMetricsF fm{font};
+    const int rh          = rowHeight();
+    const double margin   = m_theme->scale(20);
+    const double indent   = std::round(19.0 * (m_theme->resolution() == GeorgiaTheme::Res::UHD ? 2 : 1));
+    const double space    = std::max(4.0, std::round(fm.horizontalAdvance(u' ')));
+    const double iconW    = space + std::round(QFontMetricsF{iconFont}.horizontalAdvance(PlusLarge) + space / 3);
+    const double sideMark = m_theme->scale(8);
+
+    p.save();
+    p.setClipRect(QRect{0, sh, width(), height() - sh});
+    const int first = static_cast<int>(std::floor(m_scroll / rh));
+    for(int i{std::max(0, first)}; i < static_cast<int>(m_rows.size()); ++i) {
+        const double y = sh + i * rh - m_scroll;
+        if(y > height()) {
+            break;
+        }
+        Node* node           = m_rows[i];
+        const bool hovered   = i == m_hover;
+        const bool selected  = node == m_selected;
+        const bool playing   = containsPlaying(node);
+        const QRectF rowRect{0, y, static_cast<double>(width()), static_cast<double>(rh)};
+
+        // full line selection / now playing (lib-populate.js draw: nowPlayingBg + sideMarker, selectionFrame)
+        if(playing) {
+            p.fillRect(rowRect, pal.l(u"nowPlayingBg"_s, pal.p(u"row_nowplaying_bg"_s)));
+            p.fillRect(QRectF{0, y, sideMark, static_cast<double>(rh)}, pal.l(u"sideMarker"_s, pal.p(u"row_sideMarker"_s)));
+        }
+        if(selected) {
+            p.setPen(QPen{pal.l(u"selectionFrame"_s, pal.p(u"row_selection_frame"_s)), 1});
+            p.setBrush(Qt::NoBrush);
+            p.drawRect(rowRect.adjusted(0.5, 0.5, -1.5, -0.5));
+            p.fillRect(QRectF{0, y, sideMark, static_cast<double>(rh)}, pal.l(u"sideMarker"_s, pal.p(u"row_sideMarker"_s)));
+        }
+        else if(hovered) {
+            p.setPen(QPen{pal.l(u"hoverFrame"_s, pal.p(u"row_selection_frame"_s)), 1});
+            p.setBrush(Qt::NoBrush);
+            p.drawRect(rowRect.adjusted(0.5, 0.5, -1.5, -0.5));
+        }
+
+        const double level = node == m_root.get() ? 0 : node->level;
+        double x           = std::round(margin + indent * level);
+
+        // node: Georgia 'Clean +|-' (nodeStyle 5)
+        if(!node->leaf) {
+            const QColor iconColour = playing  ? pal.l(u"text_nowp"_s, pal.p(u"row_title_playing"_s))
+                                    : hovered  ? pal.l(u"iconPlus_h"_s, pal.p(u"row_title_selected"_s))
+                                    : selected ? pal.l(u"iconPlus_sel"_s, pal.p(u"row_title_selected"_s))
+                                               : pal.l(u"iconPlus"_s, pal.p(u"row_title_normal"_s));
+            p.setFont(iconFont);
+            p.setPen(iconColour);
+            p.drawText(QRectF{x, y - 1, iconW, static_cast<double>(rh)}, Qt::AlignLeft | Qt::AlignVCenter,
+                       node->expanded ? MinusLarge : PlusLarge);
+            if(hovered) { // bold on hover: drawn twice, offset
+                p.drawText(QRectF{x + 0.6, y - 1, iconW, static_cast<double>(rh)}, Qt::AlignLeft | Qt::AlignVCenter,
+                           node->expanded ? MinusLarge : PlusLarge);
+            }
+        }
+        x += iconW;
+
+        // counts aligned right (nodeCounts: tracks)
+        double countW{0};
+        if(!node->leaf) {
+            const QString count = QString::number(node->tracks.size());
+            p.setFont(countFont);
+            countW = QFontMetricsF{countFont}.horizontalAdvance(count) + rh * 0.2;
+            p.setPen(pal.l(u"count"_s, pal.p(u"row_title_normal"_s)));
+            p.drawText(QRectF{width() - margin - countW, y, countW, static_cast<double>(rh)},
+                       Qt::AlignRight | Qt::AlignVCenter, count);
+        }
+
+        const QColor textColour = playing  ? pal.l(u"text_nowp"_s, pal.p(u"row_title_playing"_s))
+                                : selected ? pal.l(u"textSel"_s, pal.p(u"row_title_selected"_s))
+                                : hovered  ? pal.l(u"text_h"_s, pal.p(u"row_title_selected"_s))
+                                           : pal.l(u"text"_s, pal.p(u"row_title_normal"_s));
+        QString text = node->name;
+        if(playing && node->leaf) {
+            text = u"♫  "_s + text; // Unicode.BeamedEighthNotes
+        }
+        p.setFont(font);
+        p.setPen(textColour);
+        const double available = width() - x - margin - countW - space;
+        p.drawText(QRectF{x, y, available, static_cast<double>(rh)}, Qt::AlignLeft | Qt::AlignVCenter,
+                   fm.elidedText(text, Qt::ElideRight, available));
+    }
+    p.restore();
+
+    // scrollbar (thin, Georgia colours)
+    const double contentH = static_cast<double>(m_rows.size()) * rh;
+    const double viewH    = height() - sh;
+    if(contentH > viewH && (underMouse() || m_scrollAnim->state() == QAbstractAnimation::Running)) {
+        const double thumbH = std::max(m_theme->scale(20), viewH * viewH / contentH);
+        const double thumbY = sh + (viewH - thumbH) * (m_scroll / (contentH - viewH));
+        p.fillRect(QRectF{width() - m_theme->scale(8), thumbY, m_theme->scale(6), thumbH},
+                   pal.l(u"sbarNormal"_s, pal.p(u"sbar_thumb_normal"_s)));
+    }
+}
+
+void LibraryWidget::wheelEvent(QWheelEvent* event)
+{
+    const double from = m_scrollAnim->state() == QAbstractAnimation::Running ? m_scrollTarget : m_scroll;
+    setScroll(from - event->angleDelta().y() / 120.0 * (m_grid ? cellHeight() * 0.75 : rowHeight() * 3.0), true);
+    event->accept();
+}
+
+void LibraryWidget::mousePressEvent(QMouseEvent* event)
+{
+    setFocus(Qt::MouseFocusReason);
+    if(m_grid) {
+        if(const int a = albumAt(event->position().toPoint()); a >= 0) {
+            selectAlbum(a);
+            // a click on an album opens its page in the Library Explorer
+            if(event->button() == Qt::LeftButton) {
+                emit m_theme->explorerAlbumRequested(m_tracks[m_albums[a].tracks.front()]);
+            }
+        }
+        return;
+    }
+    const int row = rowAt(event->position().toPoint());
+    if(row < 0) {
+        FyWidget::mousePressEvent(event);
+        return;
+    }
+    Node* node = m_rows[row];
+    if(event->button() == Qt::LeftButton) {
+        // clicking the +/- node (or anywhere on a collapsed parent's node area) toggles
+        const double level  = node == m_root.get() ? 0 : node->level;
+        const double nodeX  = m_theme->scale(20) + 19.0 * (m_theme->resolution() == GeorgiaTheme::Res::UHD ? 2 : 1) * level;
+        const bool onNode   = event->position().x() >= nodeX - 4 && event->position().x() <= nodeX + m_theme->scale(18);
+        if(onNode && !node->leaf) {
+            toggle(node);
+            return;
+        }
+        select(node);
+    }
+    else if(event->button() == Qt::RightButton) {
+        select(node);
+    }
+}
+
+void LibraryWidget::mouseDoubleClickEvent(QMouseEvent* event)
+{
+    if(m_grid) {
+        if(const int a = albumAt(event->position().toPoint()); a >= 0 && event->button() == Qt::LeftButton) {
+            TrackList tracks;
+            for(const int i : m_albums[a].tracks) {
+                tracks.push_back(m_tracks[i]);
+            }
+            m_selection->startPlayback(tracks, 0);
+        }
+        return;
+    }
+    const int row = rowAt(event->position().toPoint());
+    if(row < 0 || event->button() != Qt::LeftButton) {
+        return;
+    }
+    Node* node = m_rows[row];
+    if(node->leaf) {
+        play(node);
+    }
+    else {
+        toggle(node); // Georgia: double click on a parent expands; play via the menu or Enter
+    }
+}
+
+void LibraryWidget::mouseMoveEvent(QMouseEvent* event)
+{
+    if(m_grid) {
+        if(const int a = albumAt(event->position().toPoint()); a != m_hoverAlbum) {
+            m_hoverAlbum = a;
+            update();
+        }
+        FyWidget::mouseMoveEvent(event);
+        return;
+    }
+    const int row = rowAt(event->position().toPoint());
+    if(row != m_hover) {
+        m_hover = row;
+        update();
+    }
+    FyWidget::mouseMoveEvent(event);
+}
+
+void LibraryWidget::leaveEvent(QEvent* event)
+{
+    m_hover      = -1;
+    m_hoverAlbum = -1;
+    update();
+    FyWidget::leaveEvent(event);
+}
+
+void LibraryWidget::keyPressEvent(QKeyEvent* event)
+{
+    if(m_rows.empty()) {
+        FyWidget::keyPressEvent(event);
+        return;
+    }
+    int row = 0;
+    if(m_selected) {
+        const auto it = std::ranges::find(m_rows, m_selected);
+        row           = it == m_rows.end() ? 0 : static_cast<int>(std::distance(m_rows.begin(), it));
+    }
+    switch(event->key()) {
+        case Qt::Key_Up:
+            row = std::max(0, row - 1);
+            break;
+        case Qt::Key_Down:
+            row = std::min(static_cast<int>(m_rows.size()) - 1, row + 1);
+            break;
+        case Qt::Key_Right:
+            if(m_selected && !m_selected->leaf && !m_selected->expanded) {
+                toggle(m_selected);
+            }
+            return;
+        case Qt::Key_Left:
+            if(m_selected && !m_selected->leaf && m_selected->expanded) {
+                toggle(m_selected);
+            }
+            else if(m_selected && m_selected->parent) {
+                select(m_selected->parent);
+            }
+            return;
+        case Qt::Key_Return:
+        case Qt::Key_Enter:
+            play(m_selected);
+            return;
+        default:
+            FyWidget::keyPressEvent(event);
+            return;
+    }
+    select(m_rows[row]);
+    const double y = row * rowHeight();
+    if(y < m_scroll) {
+        setScroll(y, true);
+    }
+    else if(y + rowHeight() > m_scroll + height() - searchHeight()) {
+        setScroll(y + rowHeight() - (height() - searchHeight()), true);
+    }
+}
+
+void LibraryWidget::contextMenuEvent(QContextMenuEvent* event)
+{
+    auto* menu = new QMenu(this);
+    menu->setAttribute(Qt::WA_DeleteOnClose);
+
+    if(m_grid) {
+        if(const int a = albumAt(event->pos()); a >= 0) {
+            selectAlbum(a);
+            QObject::connect(menu->addAction(tr("Play")), &QAction::triggered, this, [this, a]() {
+                TrackList tracks;
+                for(const int i : m_albums[a].tracks) {
+                    tracks.push_back(m_tracks[i]);
+                }
+                m_selection->startPlayback(tracks, 0);
+            });
+            const Track first = m_tracks[m_albums[a].tracks.front()];
+            QObject::connect(menu->addAction(tr("Open in Library Explorer")), &QAction::triggered, this,
+                             [this, first]() { emit m_theme->explorerAlbumRequested(first); });
+            QObject::connect(menu->addAction(tr("Show artist in Library Explorer")), &QAction::triggered, this,
+                             [this, a]() { emit m_theme->explorerArtistRequested(m_albums[a].artist); });
+            menu->addSeparator();
+            m_selection->addTrackPlaylistContextMenu(menu);
+            m_selection->addTrackQueueContextMenu(menu);
+            menu->addSeparator();
+            m_selection->addTrackContextMenu(menu, m_context);
+            menu->addSeparator();
+        }
+    }
+    else if(const int row = rowAt(event->pos()); row >= 0) {
+        Node* node = m_rows[row];
+        QObject::connect(menu->addAction(tr("Play")), &QAction::triggered, this, [this, node]() { play(node); });
+        if(!node->tracks.empty()) {
+            const Track first = m_tracks[node->tracks.front()];
+            QObject::connect(menu->addAction(tr("Open album in Library Explorer")), &QAction::triggered, this,
+                             [this, first]() { emit m_theme->explorerAlbumRequested(first); });
+            const QString artist = first.albumArtists().isEmpty() ? first.artist() : first.albumArtists().join(u", "_s);
+            QObject::connect(menu->addAction(tr("Show artist in Library Explorer")), &QAction::triggered, this,
+                             [this, artist]() { emit m_theme->explorerArtistRequested(artist); });
+        }
+        menu->addSeparator();
+        m_selection->addTrackPlaylistContextMenu(menu);
+        m_selection->addTrackQueueContextMenu(menu);
+        menu->addSeparator();
+        m_selection->addTrackContextMenu(menu, m_context);
+        menu->addSeparator();
+    }
+
+    auto* modeGroup = new QActionGroup(menu);
+    auto* gridMode  = menu->addAction(tr("Album art grid"));
+    auto* treeMode  = menu->addAction(tr("Tree"));
+    for(auto* action : {gridMode, treeMode}) {
+        action->setCheckable(true);
+        modeGroup->addAction(action);
+    }
+    (m_grid ? gridMode : treeMode)->setChecked(true);
+    const auto setMode = [this](bool grid) {
+        m_grid   = grid;
+        m_scroll = 0;
+        m_theme->settings()->fileSet(u"Georgia/LibraryGrid"_s, grid);
+        flatten();
+    };
+    QObject::connect(gridMode, &QAction::triggered, this, [setMode]() { setMode(true); });
+    QObject::connect(treeMode, &QAction::triggered, this, [setMode]() { setMode(false); });
+    auto* fullLayout = menu->addAction(tr("Full panel"));
+    fullLayout->setCheckable(true);
+    fullLayout->setChecked(m_theme->libraryFullLayout());
+    QObject::connect(fullLayout, &QAction::toggled, this, [this](bool full) { m_theme->setLibraryFullLayout(full); });
+    menu->addSeparator();
+
+    QMenu* viewMenu = menu->addMenu(tr("View by"));
+    auto* group     = new QActionGroup(viewMenu);
+    const QStringList names{tr("Artist"), tr("Album Artist"), tr("Album Artist | Album"), tr("Album"),
+                            tr("Genre"),  tr("Year"),         tr("Label")};
+    for(int v{0}; v < names.size(); ++v) {
+        auto* action = viewMenu->addAction(names[v]);
+        action->setCheckable(true);
+        action->setChecked(static_cast<int>(m_view) == v);
+        group->addAction(action);
+        QObject::connect(action, &QAction::triggered, this, [this, v]() {
+            m_view = static_cast<View>(v);
+            m_root.reset(); // view change: start collapsed
+            rebuild();
+        });
+    }
+    QObject::connect(menu->addAction(tr("Collapse all")), &QAction::triggered, this, [this]() {
+        std::function<void(Node*)> collapse = [&](Node* n) {
+            n->expanded = false;
+            for(auto& c : n->children) {
+                collapse(c.get());
+            }
+        };
+        if(m_root) {
+            collapse(m_root.get());
+            m_root->expanded = true;
+            flatten();
+        }
+    });
+    menu->popup(event->globalPos());
+}
+} // namespace Fooyin::Georgia

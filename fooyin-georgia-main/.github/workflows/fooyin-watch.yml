@@ -1,0 +1,57 @@
+name: Check new fooyin releases
+
+# Weekly: build against the newest fooyin SDK. If fooyin changed its plugin ABI (new IID) or the
+# plugin no longer compiles, open an issue so the plugin can be updated.
+on:
+  schedule:
+    - cron: '0 6 * * 1'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  issues: write
+
+jobs:
+  check:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Find the latest fooyin release
+        id: latest
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          tag=$(gh release view -R fooyin/fooyin --json tagName --jq .tagName)
+          sdk=$(gh release view "$tag" -R fooyin/fooyin --json assets \
+                --jq '.assets[].name | select(test("^fooyin-sdk-.*-linux-x64-qt.*\\.tar\\.xz$"))' | head -1)
+          source .github/fooyin-sdk.env
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+          echo "sdk=$sdk" >> "$GITHUB_OUTPUT"
+          echo "current=$FOOYIN_TAG" >> "$GITHUB_OUTPUT"
+          echo "latest fooyin: $tag ($sdk), built against: $FOOYIN_TAG"
+
+      - name: Build against the latest SDK
+        id: build
+        if: steps.latest.outputs.sdk != '' && steps.latest.outputs.tag != steps.latest.outputs.current
+        continue-on-error: true
+        run: |
+          .github/scripts/setup-build.sh "${{ steps.latest.outputs.tag }}" "${{ steps.latest.outputs.sdk }}" "$PWD/fooyin-sdk"
+          source .github/fooyin-sdk.env
+          curl -fsSL "https://github.com/fooyin/fooyin/releases/download/$FOOYIN_TAG/$FOOYIN_SDK" | tar -xJ -O --wildcards '*/sdk-manifest.json' > old-manifest.json
+          old=$(python3 -c "import json;print(json.load(open('old-manifest.json'))['plugin_iid'])")
+          new=$(python3 -c "import json;print(json.load(open('fooyin-sdk/sdk-manifest.json'))['plugin_iid'])")
+          echo "iid: $old -> $new"
+          cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_PREFIX_PATH="$PWD/fooyin-sdk"
+          cmake --build build
+          test "$old" = "$new"
+
+      - name: Open an issue
+        if: steps.build.outcome == 'failure'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          title="fooyin ${{ steps.latest.outputs.tag }} needs a plugin update"
+          if ! gh issue list --state open --search "$title in:title" --json number --jq '.[].number' | grep -q .; then
+            gh issue create --title "$title" --body "fooyin ${{ steps.latest.outputs.tag }} changed the plugin ABI or the plugin no longer builds against its SDK. Run: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}"
+          fi

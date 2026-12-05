@@ -1,0 +1,10 @@
+{
+    "Name" : "Georgia",
+    "Version" : "0.2.0",
+    "Author" : "barisegebalci",
+    "Copyright" : "Based on Georgia-ReBORN by TT-ReBORN (MIT)",
+    "License" : [ "GPL-3.0-or-later", "MIT" ],
+    "Category" : "Display",
+    "Description" : "Georgia-ReBORN style now playing and playlist widgets with dynamic album art colours",
+    "Url" : "https://github.com/barisegebalci/fooyin-georgia"
+}
