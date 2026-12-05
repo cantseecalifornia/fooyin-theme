@@ -59,3 +59,13 @@ if(COMMAND create_fooyin_plugin_bundle)
         LICENSE_FILES resources/GEORGIA-REBORN-LICENSE.md
     )
 endif()
+
+# Windows/MSVC build (no effect on the Linux job). The sources contain non-ASCII characters,
+# so MSVC needs /utf-8; NOMINMAX avoids the min/max macro clash with <windows.h> and
+# _USE_MATH_DEFINES provides M_PI.
+if(MSVC)
+    target_compile_options(georgia PRIVATE /utf-8)
+endif()
+if(WIN32)
+    target_compile_definitions(georgia PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN _USE_MATH_DEFINES)
+endif()

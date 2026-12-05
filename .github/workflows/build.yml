@@ -1,0 +1,257 @@
+name: Build
+
+on:
+  push:
+    branches: [main]
+    tags: ['v*']
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+# GitHub only reads workflows from .github/workflows/ at the repository root, while the
+# plugin sources live in fooyin-georgia-main/. Every `run` step therefore starts there.
+# `uses:` steps are unaffected: paths handed to upload-artifact stay relative to the
+# repository root.
+defaults:
+  run:
+    working-directory: fooyin-georgia-main
+
+jobs:
+  linux-x64:
+    # Same baseline as fooyin's own Linux SDK (Ubuntu 24.04, Qt 6.4, GCC 13), so the binary
+    # runs on any distribution with glibc >= 2.38 and Qt >= 6.4.
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up build environment and fooyin SDK
+        run: |
+          source .github/fooyin-sdk.env
+          .github/scripts/setup-build.sh "$FOOYIN_TAG" "$FOOYIN_SDK" "$PWD/fooyin-sdk"
+
+      - name: Build
+        run: |
+          cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_PREFIX_PATH="$PWD/fooyin-sdk"
+          cmake --build build
+          cmake --build build --target package_plugin
+
+      - name: Collect release files
+        run: |
+          mkdir dist
+          cp build/fyplugin_georgia.so dist/fyplugin_georgia-linux-x64.so
+          cp build/fooyin-georgia-linux-x64.fyplugin dist/
+          python3 - <<'PY'
+          import json, os
+          sdk = json.load(open('fooyin-sdk/sdk-manifest.json'))
+          ref = os.environ['GITHUB_REF_NAME']
+          version = ref[1:] if os.environ['GITHUB_REF_TYPE'] == 'tag' else 'dev'
+          json.dump({'georgia_version': version, 'plugin_iid': sdk['plugin_iid'],
+                     'fooyin_min_version': sdk['fooyin_version'],
+                     'qt_min_version': sdk['qt_version']},
+                    open('dist/build-info.json', 'w'), indent=2)
+          PY
+          (cd dist && sha256sum * > SHA256SUMS)
+          cat dist/build-info.json dist/SHA256SUMS
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: fooyin-georgia-linux-x64
+          path: fooyin-georgia-main/dist/
+
+      - name: Attach to release
+        if: startsWith(github.ref, 'refs/tags/v')
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1 \
+            || gh release create "$GITHUB_REF_NAME" --title "fooyin-georgia ${GITHUB_REF_NAME#v}" --notes "See the README for installation."
+          gh release upload "$GITHUB_REF_NAME" dist/* install.sh --clobber
+
+  windows-x64:
+    # MSVC x64 + Qt 6.12, matching the Windows SDK published for fooyin v0.15.1. The SDK
+    # tag, archive name and checksum are pinned in .github/fooyin-sdk.env (see STATUS.md).
+    # package_plugin produces fooyin-georgia-windows-x64.fyplugin next to the plugin module.
+    runs-on: windows-2022
+    steps:
+      - uses: actions/checkout@v4
+
+      # The archive name is pinned rather than discovered, so the job does not depend on
+      # gh/jq. FOOYIN_TAG and the checksum are shared with the Linux job.
+      - name: Load pinned SDK tag and archive name
+        id: sdk
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Continue'
+          $lines = Get-Content -LiteralPath '.github/fooyin-sdk.env' |
+            Where-Object { $_ -match '^\s*[A-Za-z_][A-Za-z0-9_]*=' }
+          $lines | ForEach-Object { Write-Host $_ }
+          $lines | Add-Content -LiteralPath $env:GITHUB_ENV
+
+          $tag = (($lines | Where-Object { $_ -match '^FOOYIN_TAG=' }) -replace '^FOOYIN_TAG=', '').Trim()
+          $sdk = (($lines | Where-Object { $_ -match '^FOOYIN_SDK_WINDOWS=' }) -replace '^FOOYIN_SDK_WINDOWS=', '').Trim()
+          if (-not $tag) { throw 'FOOYIN_TAG is missing from .github/fooyin-sdk.env' }
+          if (-not $sdk) { throw 'FOOYIN_SDK_WINDOWS is missing from .github/fooyin-sdk.env' }
+          "tag=$tag" | Add-Content -LiteralPath $env:GITHUB_OUTPUT
+          "sdk=$sdk" | Add-Content -LiteralPath $env:GITHUB_OUTPUT
+          Write-Host "fooyin $tag -> $sdk"
+
+      - name: Download and extract fooyin SDK for Windows
+        id: sdkdir
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Continue'
+          $sdk = '${{ steps.sdk.outputs.sdk }}'
+          $tag = '${{ steps.sdk.outputs.tag }}'
+          $url = "https://github.com/fooyin/fooyin/releases/download/$tag/$sdk"
+
+          New-Item -ItemType Directory -Force -Path 'sdk-dl' | Out-Null
+          curl.exe --fail --location --retry 3 --output "sdk-dl/$sdk" $url
+          if ($LASTEXITCODE -ne 0) { throw "Downloading $url failed with exit code $LASTEXITCODE" }
+
+          $hash = (Get-FileHash -Algorithm SHA256 "sdk-dl/$sdk").Hash.ToLowerInvariant()
+          Write-Host "sha256($sdk) = $hash"
+          if ($env:FOOYIN_SDK_WINDOWS_SHA256 -and $hash -ne $env:FOOYIN_SDK_WINDOWS_SHA256) {
+            throw "SDK checksum mismatch: expected $env:FOOYIN_SDK_WINDOWS_SHA256, got $hash"
+          }
+
+          Expand-Archive -LiteralPath "sdk-dl/$sdk" -DestinationPath 'sdk-extract' -Force
+          $manifest = Get-ChildItem -Path 'sdk-extract' -Filter 'sdk-manifest.json' -Recurse |
+            Select-Object -First 1
+          if (-not $manifest) { throw 'sdk-manifest.json not found inside the extracted SDK' }
+
+          # CMAKE_PREFIX_PATH must point at the directory that holds sdk-manifest.json.
+          $sdkDir = ($manifest.Directory.FullName -replace '\\', '/')
+          $manifestText = Get-Content -LiteralPath $manifest.FullName -Raw
+          Write-Host "sdk dir : $sdkDir"
+          Write-Host "manifest: $manifestText"
+          "sdkdir=$sdkDir" | Add-Content -LiteralPath $env:GITHUB_OUTPUT
+          "qt=$((ConvertFrom-Json $manifestText).qt_version)" | Add-Content -LiteralPath $env:GITHUB_OUTPUT
+
+      - name: Install Qt
+        id: qt
+        uses: jurplel/install-qt-action@v4
+        with:
+          version: ${{ steps.sdkdir.outputs.qt }}
+          arch: win64_msvc2022_64
+          # qtdeclarative carries Qt6Qml, which this plugin links. The rest of what the
+          # SDK's CMake package asks for (Core Widgets Sql Concurrent Network) is in qtbase.
+          archives: qtbase qtdeclarative
+          # Required for Qt 6.11+ on Windows x64: the split per-architecture repository
+          # layout (qt6_6120/qt6_6120_msvc2022_64/...) is not understood by the last
+          # aqtinstall release (3.3.0, June 2025). This is the same commit fooyin's own
+          # v0.15.1 Windows CI pins, "Support Qt 6.11+ for Windows x64". Without it the
+          # install fails with "The packages ... were not found".
+          aqtsource: git+https://github.com/miurahr/aqtinstall.git@8c3695d4a4e1ceabf6a74dc6c79681656dc6b74b
+          cache: true
+
+      # Same action fooyin's own v0.15.1 Windows CI uses for this Qt/MSVC combination.
+      - name: Set up MSVC x64 developer environment
+        uses: TheMrMilchmann/setup-msvc-dev@v4
+        with:
+          arch: amd64
+
+      - name: Build
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Continue'
+          $sdkDir = '${{ steps.sdkdir.outputs.sdkdir }}'
+          $qtRoot = $env:QT_ROOT_DIR
+          if (-not $qtRoot) { $qtRoot = '${{ steps.qt.outputs.qt-root-dir }}' }
+          if (-not $qtRoot) { throw 'Qt installation directory not found (QT_ROOT_DIR is empty)' }
+          $qtRoot = $qtRoot -replace '\\', '/'
+          $qtDir = "$qtRoot/lib/cmake/Qt6"
+
+          Write-Host "fooyin SDK : $sdkDir"
+          Write-Host "Qt root    : $qtRoot"
+          Write-Host "Qt6_DIR    : $qtDir"
+          if (-not (Test-Path -LiteralPath $qtDir)) { throw "Qt6_DIR does not exist: $qtDir" }
+          Write-Host "cmake      : $(cmake --version | Select-Object -First 1)"
+          $ninja = Get-Command ninja -ErrorAction SilentlyContinue
+          if (-not $ninja) { throw 'ninja is not on PATH' }
+          Write-Host "ninja      : $($ninja.Source)"
+          $cl = Get-Command cl.exe -ErrorAction SilentlyContinue
+          if (-not $cl) { throw 'cl.exe is not on PATH; the MSVC environment was not set up' }
+          Write-Host "cl         : $($cl.Source)"
+
+          # -DQt6_DIR together with CMAKE_PREFIX_PATH is what fooyin's SDK.md prescribes.
+          cmake -S . -B build -G Ninja `
+            -DCMAKE_BUILD_TYPE=Release `
+            "-DCMAKE_PREFIX_PATH=$sdkDir;$qtRoot" `
+            "-DQt6_DIR=$qtDir" 2>&1 | Tee-Object -FilePath configure.log
+          $exit = $LASTEXITCODE
+          if ($exit -ne 0) {
+            Write-Host "::error::CMake configure failed with exit code $exit"
+            exit $exit
+          }
+
+          cmake --build build --config Release 2>&1 | Tee-Object -FilePath build.log
+          $exit = $LASTEXITCODE
+          if ($exit -ne 0) {
+            Write-Host "::error::Build failed with exit code $exit"
+            exit $exit
+          }
+
+          # Ninja is single-configuration, so -DCMAKE_BUILD_TYPE=Release at configure time
+          # already applies; --config Release is accepted and harmless (as in SDK.md).
+          cmake --build build --config Release --target package_plugin 2>&1 |
+            Tee-Object -FilePath build.log -Append
+          $exit = $LASTEXITCODE
+          if ($exit -ne 0) {
+            Write-Host "::error::package_plugin failed with exit code $exit"
+            exit $exit
+          }
+
+          Get-ChildItem build -Filter '*.fyplugin' | ForEach-Object { Write-Host "bundle: $($_.FullName)" }
+          Get-ChildItem build -Filter '*.dll'      | ForEach-Object { Write-Host "module: $($_.FullName)" }
+
+      - name: Collect release files
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Continue'
+          New-Item -ItemType Directory -Force -Path dist | Out-Null
+
+          # package_plugin names the bundle fooyin-georgia-windows-x64.fyplugin; fail loudly
+          # if that ever changes, since this is the file the user installs.
+          $expected = 'fooyin-georgia-windows-x64.fyplugin'
+          $bundle = Get-ChildItem build -Filter '*.fyplugin' | Select-Object -First 1
+          if (-not $bundle) { throw 'package_plugin did not produce a .fyplugin archive' }
+          if ($bundle.Name -ne $expected) {
+            throw "Unexpected bundle name '$($bundle.Name)', expected '$expected'"
+          }
+          Copy-Item -LiteralPath $bundle.FullName -Destination "dist/$expected" -Force
+
+          $module = Get-ChildItem build -Filter 'fyplugin_georgia.dll' | Select-Object -First 1
+          if (-not $module) { throw 'fyplugin_georgia.dll was not produced' }
+          Copy-Item -LiteralPath $module.FullName -Destination 'dist/fyplugin_georgia-windows-x64.dll' -Force
+
+          $manifest = Get-Content -LiteralPath '${{ steps.sdkdir.outputs.sdkdir }}/sdk-manifest.json' -Raw |
+            ConvertFrom-Json
+          $version = if ($env:GITHUB_REF_TYPE -eq 'tag') { $env:GITHUB_REF_NAME.Substring(1) } else { 'dev' }
+          [ordered]@{
+            georgia_version    = $version
+            plugin_iid         = $manifest.plugin_iid
+            fooyin_min_version = $manifest.fooyin_version
+            qt_min_version     = $manifest.qt_version
+            platform           = 'windows-x64'
+          } | ConvertTo-Json | Set-Content -LiteralPath 'dist/build-info.json' -Encoding utf8
+
+          Get-ChildItem dist -File | Sort-Object Name | ForEach-Object {
+            "$((Get-FileHash -Algorithm SHA256 $_.FullName).Hash.ToLowerInvariant())  $($_.Name)"
+          } | Set-Content -LiteralPath 'dist/SHA256SUMS' -Encoding utf8
+
+          Get-Content -LiteralPath 'dist/build-info.json'
+          Get-Content -LiteralPath 'dist/SHA256SUMS'
+
+      # Logs are uploaded even when configure/build/package fails (phase 1, rule 4).
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: fooyin-georgia-windows-x64
+          path: |
+            fooyin-georgia-main/dist/
+            fooyin-georgia-main/configure.log
+            fooyin-georgia-main/build.log
+            fooyin-georgia-main/build/CMakeFiles/CMakeConfigureLog.yaml
+          if-no-files-found: warn

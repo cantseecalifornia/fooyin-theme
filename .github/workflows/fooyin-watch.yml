@@ -11,6 +11,12 @@ permissions:
   contents: read
   issues: write
 
+# Workflows must live at the repository root, but the plugin sources are in
+# fooyin-georgia-main/. Run shell steps from there.
+defaults:
+  run:
+    working-directory: fooyin-georgia-main
+
 jobs:
   check:
     runs-on: ubuntu-24.04

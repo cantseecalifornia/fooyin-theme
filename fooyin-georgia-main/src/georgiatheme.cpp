@@ -5,6 +5,7 @@
 #include <utils/settings/settingsmanager.h>
 #include <gui/coverprovider.h>
 
+#include <QCoreApplication>
 #include <QDir>
 #include <QFile>
 #include <QJsonDocument>
@@ -306,6 +307,7 @@ void GeorgiaTheme::loadFonts()
     const QStringList dirs{
         QStandardPaths::writableLocation(QStandardPaths::AppLocalDataLocation) + u"/georgia/fonts"_s,
         QDir::homePath() + u"/.local/share/fooyin/georgia/fonts"_s,
+        QCoreApplication::applicationDirPath() + u"/georgia/fonts"_s, // portable fooyin on Windows
     };
 
     bool helvetica{false};
