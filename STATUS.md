@@ -1,33 +1,39 @@
 # STATUS
 
-Версия fooyin у пользователя: 0.15.1, обычный установщик (.exe). Подтверждено человеком.
+Версия fooyin у пользователя: 0.15.1, обычный установщик (.exe). Подтверждено человеком
+и проверено на компьютере: `D:\Program Files\fooyin\fooyin.exe`, FileVersion 0.15.1.
 Официальная сборка для Windows — `fooyin-0.15.1-windows-x64.exe`
 (https://github.com/fooyin/fooyin/releases/tag/v0.15.1).
 
 Тег SDK / имя файла SDK для Windows: тег `v0.15.1`; файл `fooyin-sdk-0.15.1-windows-x64-msvc-qt6.12.zip`.
   5 760 670 байт, sha256 `6ba0d11c2f5bd53c2908e02704ff6e58d89c036689cb8bb6aa9f65524b469805`.
-  В фазе 1 это подтверждено повторно через GitHub API (`releases/tags/v0.15.1` → `assets`): имя,
-  размер и sha256 совпали с записанными в фазе 0. Имя и хеш зашиты в
-  `fooyin-georgia-main/.github/fooyin-sdk.env` (`FOOYIN_SDK_WINDOWS`, `FOOYIN_SDK_WINDOWS_SHA256`),
-  поэтому сборка не зависит от `gh`/`jq` и ловит битую закачку.
+  Подтверждено дважды через GitHub API (`releases/tags/v0.15.1` → `assets`): имя, размер и sha256.
+  Имя и хеш зашиты в `fooyin-georgia-main/.github/fooyin-sdk.env`
+  (`FOOYIN_SDK_WINDOWS`, `FOOYIN_SDK_WINDOWS_SHA256`), поэтому сборка не зависит от `gh`/`jq`
+  и ловит битую закачку.
 
-Версия Qt (из sdk-manifest.json): 6.12 — выведено двумя независимыми способами, сам `sdk-manifest.json`
-  не читался (скачивание запрещено человеком):
-  1) имя ассета: `...-qt6.12.zip`;
-  2) `cmake/FooyinPackaging.cmake` формирует имя SDK как `qt${Qt6Core_VERSION_MAJOR}.${Qt6Core_VERSION_MINOR}`,
-     а CI fooyin (`build-windows.yml`, тег v0.15.1) задаёт `QT_VERSION: '6.12.0'` — то есть 6.12.0.
-  В фазе 1 подтверждено ещё раз: `win64_msvc2022_64` для 6.12 — реальный каталог Qt
-  (`.../desktop/qt6_6120/qt6_6120_msvc2022_64/Updates.xml`), и внутри базового пакета
-  `qt.qt6.6120.win64_msvc2022_64` лежит `qtdeclarative-...7z` (это и есть Qt6Qml).
+Версия Qt: **6.12.0**. Подтверждено уже тремя способами, включая реальный запуск сборки:
+  1) имя ассета SDK `...-qt6.12.zip`;
+  2) `cmake/FooyinPackaging.cmake` строит имя как `qt${Qt6Core_VERSION_MAJOR}.${Qt6Core_VERSION_MINOR}`,
+     а CI fooyin задаёт `QT_VERSION: '6.12.0'`;
+  3) **из `dist/build-info.json` собранного артефакта: `"qt_min_version": "6.12.0"`** — это значение
+     прочитано из настоящего `sdk-manifest.json` во время сборки. Больше не догадка.
 
-Компилятор: MSVC (Visual Studio 2022), архитектура x64. Архитектура Qt для CI: `win64_msvc2022_64`.
-  Подтверждено: `build-windows.yml` (matrix `win64_msvc2022_64` + `setup-msvc-dev`), имя SDK содержит `msvc`.
+Компилятор: MSVC 19.44.35230.0 (Visual Studio 2022, Enterprise), архитектура x64.
+  Из `configure.log` реальной сборки: `The CXX compiler identification is MSVC 19.44.35230.0`,
+  `cl.exe` из `.../VC/Tools/MSVC/14.44.35207/bin/Hostx64/x64/`.
+  Архитектура Qt: `win64_msvc2022_64`.
+
+Plugin IID: `org.fooyin.fooyin.plugin/2`. Из `dist/build-info.json` и **совпадает** с IID,
+  который реально экспортирует установленный `D:\Program Files\fooyin\fooyin_core.dll`
+  (строка найдена в бинарнике). То есть ABI совместим.
+  Совпало и с версией самого fooyin: `fooyin_min_version: 0.15.1` = установленная 0.15.1.
 
 Ответ про плейлист (куда деть очередь): пока нет ответа (спросить в начале фазы 5).
 
 ## Фазы
 - [x] 0 Разведка
-- [x] 1 Сборка под Windows (правки внесены, **сборка ещё не запускалась**)
+- [x] 1 Сборка под Windows (задача `windows-x64` **зелёная**, артефакты получены)
 - [ ] 2 Установка и проверка у человека
 - [ ] 3 Флаг компактного режима + верхняя панель
 - [ ] 4 Страница Player
@@ -39,72 +45,161 @@
 
 ## Заметки (только то, что нужно помнить следующей сессии)
 
-### ГЛАВНОЕ открытие фазы 1: сборка не запускалась НИКОГДА
-GitHub читает workflow только из `.github/workflows/` **в корне репозитория**. В этом репозитории
-workflow лежали в `fooyin-georgia-main/.github/workflows/`, то есть GitHub их не видел вообще:
-у репозитория `actions/runs` = 0 запусков (проверено через API). Поэтому «красных сборок» не было —
-не было ни одной. Это и была настоящая причина, а не ошибки компиляции.
-Исправлено: оба workflow перенесены в корень (`git mv`, история сохранена).
+### Состояние репозитория
+- Репозиторий (корень git): `E:\fooyin-work\fooyin-theme`, remote
+  `https://github.com/cantseecalifornia/fooyin-theme.git`, ветка `main`.
+  Исходники плагина — в подпапке `fooyin-georgia-main/`.
+- Всё, что описано ниже, **уже закоммичено и запушено человеком** (коммит `e092f896`,
+  сообщение `update`) и **проверено реальным запуском на GitHub Actions** — запуск №1,
+  id `47567101922`.
 
-Исходники плагина при этом остаются в `fooyin-georgia-main/`, поэтому в обоих workflow добавлено
-`defaults.run.working-directory: fooyin-georgia-main` — так все `run:`-шаги выполняются там же, где
-и раньше, и команды не нужно переписывать. Пути у `uses:`-шагов (upload-artifact) по-прежнему
-считаются от корня репозитория — поэтому там указано `fooyin-georgia-main/dist/` и т.п.
+### ГЛАВНОЕ: сборка не запускалась НИКОГДА (исправлено и проверено)
+GitHub читает workflow только из `.github/workflows/` **в корне репозитория**. Раньше workflow
+лежали в `fooyin-georgia-main/.github/workflows/`, то есть GitHub их не видел вообще
+(у репозитория было 0 запусков). Поэтому «красных сборок» не было — не было ни одной.
+Исправлено переносом в корень (`git mv`), исходники остались в `fooyin-georgia-main/`,
+для `run:`-шагов задан `defaults.run.working-directory`.
 
-### Что изменено в фазе 1 (5 файлов)
-- `.github/workflows/build.yml` — перенесён в корень и добавлена задача `windows-x64`.
-  Сама задача `linux-x64` не менялась; поправлен только путь у upload-artifact. Файлы
-  `fooyin-georgia-main/.github/scripts/setup-build.sh` и `fooyin-georgia-main/.github/fooyin-sdk.env`
-  остались на месте и читаются через `working-directory`, так что второй копии нет.
-  У задачи `windows-x64` в конце обязательный `upload-artifact` с `if: always()`, чтобы логи
-  (configure.log, build.log, dist/) загружались и при падении.
-- `.github/workflows/fooyin-watch.yml` — перенесён в корень, добавлен тот же `working-directory`.
-- `fooyin-georgia-main/.github/fooyin-sdk.env` — добавлены `FOOYIN_SDK_WINDOWS` и
-  `FOOYIN_SDK_WINDOWS_SHA256`. Существующие `FOOYIN_TAG` / `FOOYIN_SDK` не тронуты.
-- `fooyin-georgia-main/CMakeLists.txt` — в конец добавлен блок из приложения Б как есть:
-  `/utf-8` для MSVC и `NOMINMAX WIN32_LEAN_AND_MEAN _USE_MATH_DEFINES` для WIN32.
-- `fooyin-georgia-main/src/georgiatheme.cpp` — в `loadFonts()` третьей папкой добавлен
-  `QCoreApplication::applicationDirPath() + u"/georgia/fonts"_s` (portable fooyin) и явный
-  `#include <QCoreApplication>`. Больше в файле ничего не менялось.
+### Результат фазы 1 (проверено по артефакту, не по предположению)
+Запуск https://github.com/cantseecalifornia/fooyin-theme/actions/runs/47567101922
 
-### Как устроена задача windows-x64
-- Раннер `windows-2022` (fooyin для x64 тоже использует windows-latest/2022).
-- SDK: имя и хеш берутся из `fooyin-sdk.env`, качается `curl.exe` с `--fail --retry 3`,
-  sha256 сверяется с пиннутым, распаковка `Expand-Archive`. Префикс для CMake — папка,
-  где реально лежит `sdk-manifest.json` (найдена через `Get-ChildItem -Recurse`).
-- Qt ставит `jurplel/install-qt-action@v4`, версия берётся **из `qt_version` в sdk-manifest.json**,
-  а не зашита руками, `arch: win64_msvc2022_64`, `archives: qtbase qtdeclarative`.
-- Окружение MSVC — `TheMrMilchmann/setup-msvc-dev@v4` (`arch: amd64`), ровно как в CI fooyin.
-- Конфигурация — по `SDK.md` fooyin: `-DCMAKE_PREFIX_PATH="<sdk>;<qt>"` **и** `-DQt6_DIR=<qt>/lib/cmake/Qt6`.
-- Сборка: `-G Ninja -DCMAKE_BUILD_TYPE=Release`, затем `cmake --build build --target package_plugin`.
-- В артефакты попадают `fooyin-georgia-windows-x64.fyplugin`,
-  `fyplugin_georgia-windows-x64.dll`, `build-info.json`, `SHA256SUMS` и логи.
+- Задача **`windows-x64` — success**. Все 9 шагов зелёные.
+  Сборка заняла ~2.5 минуты. `[19/19] Linking CXX shared module fyplugin_georgia.dll`,
+  затем `-- Created .../build/fooyin-georgia-windows-x64.fyplugin`.
+- Никаких правок кода для MSVC **не потребовалось**: приложения Б (`/utf-8`, `NOMINMAX`,
+  `WIN32_LEAN_AND_MEAN`, `_USE_MATH_DEFINES`) хватило. Ни `#include <random>`, ни других
+  include добавлять не пришлось.
+- Артефакт `fooyin-georgia-windows-x64` (4 546 856 байт) содержит:
+  `dist/fooyin-georgia-windows-x64.fyplugin` (2 274 371 Б),
+  `dist/fyplugin_georgia-windows-x64.dll` (2 827 264 Б),
+  `dist/build-info.json`, `dist/SHA256SUMS`, `configure.log`, `build.log`,
+  `build/CMakeFiles/CMakeConfigureLog.yaml`.
+  Логи загрузились, `if: always()` работает.
+- Проверено на артефакте: PE32+ x64 (`Machine 0x8664`), таблица импорта разобрана вручную;
+  `.fyplugin` — валидный zip с раскладкой, которую понимает установщик fooyin
+  (`windows-x64/fyplugin_georgia.dll` + `LICENSE`, `README.md`, `licenses/`);
+  sha256 в `SHA256SUMS` сходятся с фактическими файлами; DLL внутри `.fyplugin` байт-в-байт
+  совпадает с `dist/fyplugin_georgia-windows-x64.dll`.
 
-### Две ловушки, которые чуть не сломали сборку (проверено по исходникам, не по памяти)
-1. **Qt6Qml.** Плагин линкует `Qt6::Qml`, а `install-qt-action` по умолчанию ставит все архивы
-   `qtbase`, и `qtdeclarative` в них **не входит**. Проверено на реальном `Updates.xml`
-   для 6.12.0: `qtdeclarative` входит в базовый пакет `qt.qt6.6120.win64_msvc2022_64`.
-   Поэтому `archives: qtbase qtdeclarative` (а не `qtbase qtsvg qttools`, как у fooyin).
+### Две ловушки, которые могли сорвать сборку (обе обойдены, проверено запуском)
+1. **Qt6Qml.** Плагин линкует `Qt6::Qml`, а `install-qt-action` по умолчанию ставит только
+   `qtbase`, и `qtdeclarative` в него **не входит**. В задаче стоит
+   `archives: qtbase qtdeclarative`. Проверено на реальном `Updates.xml` для 6.12.0:
+   `qtdeclarative` входит в базовый пакет `qt.qt6.6120.win64_msvc2022_64`.
 2. **Совместимость aqtinstall.** У Qt 6.11+ на Windows другой расклад каталогов
    (`.../desktop/qt6_6120/qt6_6120_msvc2022_64/...`). Последний **релиз** `aqtinstall` — 3.3.0
-   (2 июня 2025), он этого расклада не знает; поддержку добавил только коммит
-   `8c3695d4a4e1ceabf6a74dc6c79681656dc6b74b` («Support Qt 6.11+ for Windows x64»).
-   Именно его пиннит CI самого fooyin. Поэтому в задаче задан `aqtsource` с этим коммитом.
-   Без этого шаг установки Qt падает с «The packages ... were not found».
+   (2 июня 2025) — этого расклада не знает; поддержку добавил только коммит
+   `8c3695d4a4e1ceabf6a74dc6c79681656dc6b74b` («Support Qt 6.11+ for Windows x64»), который
+   пиннит и сам fooyin. В задаче задан `aqtsource` с этим коммитом. Без него шаг установки Qt
+   падает с «The packages ... were not found».
 
-### Имя артефакта (совпадает с заданием)
-`fooyin-georgia-windows-x64.fyplugin`. Так его собирает `create_fooyin_plugin_bundle`
-(`bundle_platform` = `windows-x64`). Шаг «Collect release files» **проверяет** это имя и падает,
-если оно вдруг станет другим, — чтобы не отдать человеку файл с неправильным именем молча.
+### НАЙДЕНО ПОСЛЕ СБОРКИ: плагин не загрузился бы в fooyin (исправлено)
+Это главная находка фазы 1. Собранный плагин **импортирует `Qt6Qml.dll`**, а сборка fooyin для
+Windows его **не содержит**:
+- `Qt6Qml.dll` отсутствует во всём `D:\Program Files\fooyin` (проверено рекурсивным поиском);
+- его нет и в `System32`;
+- fooyin.exe импортирует только `Qt6Core/Gui/Network/Widgets`;
+- **ни один** из 35 официальных плагинов fooyin его не импортирует (проверено разбором всех
+  `fyplugin_*.dll`), в них вообще нет Qml.
 
-### Что НЕ проверено (важно для следующей сессии)
-- **Сборка не запускалась ни разу.** Ни одна строка из задачи `windows-x64` не проверена
-  в реальном запуске. Всё выше — результат чтения исходников, `SDK.md`, `Updates.xml` и
-  workflow-файлов fooyin, а не проверенный результат.
-- Соберётся ли проект под MSVC без правок кода (фаза 1 это и выясняет). Вероятные места:
-  `#include <random>`, `<algorithm>`, `<numeric>`, `<cmath>` (см. приложение Б).
-- Точная patch-версия Qt и компилятор из `sdk-manifest.json` (файл не читался — скачивание
-  запрещено). 6.12.0 выведено косвенно, но подтверждено структурой репозитория Qt.
-- Сработает ли `aqtsource` с закреплённым коммитом (нужен доступ к github.com при запуске).
-- Локальная сборка не запускалась и запрещена (правило 2). Ничего не устанавливалось
-  и не скачивалось на компьютер человека (правило 1).
+Причина: `src/colorengine.cpp` выполняет цветовой движок Georgia в `QJSEngine`, а `QJSEngine`
+живёт в модуле Qml. Значит, без `Qt6Qml.dll` рядом плагин не загрузился бы с ошибкой
+«The specified module could not be found» — и человек увидел бы «плагин есть, но не работает».
+
+Исправление (внесено, **но ещё не проверено сборкой**):
+- в `CMakeLists.txt` `create_fooyin_plugin_bundle` получил `RUNTIME_FILES` с `Qt6Qml.dll`
+  (путь вычисляется из `Qt6::Qml`, с запасным вариантом — рядом с `Qt6::Core`), так что DLL
+  едет **внутри** `.fyplugin` в папке `windows-x64/`;
+- в workflow шаг «Collect release files» теперь **проверяет содержимое** `.fyplugin` и падает,
+  если `windows-x64/Qt6Qml.dll` не попал внутрь, — чтобы регрессия не прошла молча;
+- рядом с отдельным `.dll` в `dist/` теперь кладётся `Qt6Qml.dll` для запасного пути установки.
+- Почему это сработает: fooyin зовёт `SetDefaultDllDirectories` (`src/app/main.cpp`) и затем
+  `AddDllDirectory` для папки каждого плагина (`PluginManager::registerPluginDirectory`), поэтому
+  DLL рядом с плагином находится при загрузке. `Qt6Qml.dll` из Qt 6.12 зависит только от
+  `Qt6Core` (который fooyin несёт) плюс системные библиотеки.
+- Единственный запуск, который это подтвердит, — следующий прогон `windows-x64`.
+
+### ПРАВКА ПОСЛЕ ПЕРВОГО ЗАПУСКА: Linux-задача отключена
+В том же запуске задача **`linux-x64` упала** (шаг «Set up build environment and fooyin SDK»),
+из-за чего весь запуск помечен `failure`, хотя `windows-x64` был зелёный. Причина:
+`setup-build.sh` запушен с правами `100644` (не исполняемый), а Linux-задача вызывает его как
+программу — `.github/scripts/setup-build.sh ...` → `Permission denied`. Это было в репозитории
+с самого начала, просто workflow раньше не запускался.
+
+Права исправлены (`git update-index --chmod=+x`, файл `100755`, содержимое не менялось), но
+**задача `linux-x64` по просьбе человека отключена** — весь её блок закомментирован в
+`build.yml`, инструкция по включению обратно записана там же в комментарии. Теперь в workflow
+осталась только задача `windows-x64`.
+
+### Что НЕ проверено
+- **Правка с `Qt6Qml.dll` не проверена сборкой.** Ни `RUNTIME_FILES`, ни новая проверка
+  содержимого `.fyplugin` ещё не проходили через CI. Это первое, что нужно посмотреть
+  в следующем запуске.
+- Работает ли плагин в самом fooyin — фаза 2, нужен человек.
+- Точная patch-версия `sdk-manifest.json` теперь известна из `build-info.json` (6.12.0).
+- Локальная сборка не запускалась и запрещена (правило 2). На компьютер человека ничего
+  не устанавливалось и не скачивалось (правило 1).
+
+### Мелочи, которые пригодятся дальше
+- `qtdeclarative` в базовом пакете Qt 6.12 — то есть Qml ставится вместе с qtbase,
+  отдельный `modules:` не нужен.
+- `package_plugin` пишет `.fyplugin` в `build/`, а не в `build/bundle/`.
+- В `.fyplugin` плагин лежит как `windows-x64/fyplugin_georgia.dll`; установщик fooyin
+  (`src/core/plugins/plugininstaller.cpp`) сам выбирает из архива папку под свою платформу.
+- Раскладка для установки у человека: `%LOCALAPPDATA%\fooyin\plugins\`
+  (у человека эта папка уже существует).
+- `%APPDATA%\fooyin` — это база (`fooyin.db`), а `%LOCALAPPDATA%\fooyin` — конфиг, плагины
+  и раскладки.
+
+## Карта кода
+
+**Сборка.** `CMakeLists.txt` — в `fooyin-georgia-main/` (корень CMake, не корень git). Workflow — только
+`.github/workflows/build.yml` **в корне репозитория** (в подпапке GitHub его не видит); для `run:` задан
+`defaults.run.working-directory: fooyin-georgia-main`. `create_fooyin_plugin` → `build/fyplugin_georgia.dll`;
+`package_plugin` → `build/fooyin-georgia-windows-x64.fyplugin`; Qt6Qml.dll едет в архив через `RUNTIME_FILES`.
+Размеры — `m_theme->scale()` (дробные) и `scaleI()` (целые).
+
+**src/ — по строке на файл** (`.h` лежит рядом с `.cpp`):
+- `georgiaplugin.cpp/.h` — вход плагина; **`registerLayout` — в конце `registerWidget` (129)**, JSON
+  `SplitterVertical[GeorgiaTopMenu, GeorgiaMain, GeorgiaLowerBar]`; там же чистит старый `Georgia.fyl`.
+- `georgiatheme.cpp/.h` — состояние темы. **Настройки, меняющие панели:** `m_sidePanel` (по умолчанию
+  `Playlist`), `m_detailsShown`, `m_lyricsShown`, `libraryFullLayout`; плюс `themeKey`, `spinDiscArt`.
+  **Сигнал `panelChanged()`** эмитится из `toggleSidePanel`, `setDetailsShown`, `setLyricsShown`,
+  `setLyricsFullLayout`, `setLibraryFullLayout` (142–223); ещё есть `paletteChanged`, `coverChanged`,
+  `trackChanged`. Методы: `handleTrackChanged`, `requestCover`, `applyCover`, `cycleAlbumArt`,
+  `recomputeColours`, `loadFonts`. Здесь же `enum class SidePanel {Playlist, Library, Biography}`.
+- `topmenuwidget.cpp/.h` — верхнее меню. **`m_buttons` строится в конструкторе (94–104):** `Menu`, пункты
+  `MenuButtons`, `Options`, панельные `Details/Library/Biography/Lyrics/Rating`, `Minimize/Maximize/Close`.
+  Размеры — `layout()` (~433), отрисовка — `paintEvent` (463). **Клик меняет панель в `openMenu(index)`**
+  (индекс по `m_buttons[i].rect.contains(pos)`, ~552, вызов из `mouseReleaseEvent`): `Details` →
+  `setDetailsShown(!detailsShown())`, `Library`/`Biography` → `toggleSidePanel(SidePanel::…)`, `Lyrics` →
+  `setLyricsShown(…)`, `Rating` → меню, `Menu`/`Options` → `setExpanded`/QMenu, системные → `triggerCaption`.
+- `mainpanelwidget.cpp/.h` — центр. **`updatePanels()` (134):** читает `lyricsShown()`, `sidePanel()`,
+  `detailsShown()`, `libraryFullLayout()`; `fullLibrary = showLibrary && libraryFullLayout()` (155); обложка
+  скрыта при `details || fullLibrary` (157); библиотека — весь `rect()` в полном режиме, иначе правая
+  половина (159–160); в конце `placeLyrics()` и `FadeOverlay`. Подписан на `panelChanged` (85).
+  **`resizeEvent` (281)** — раскладка обложка/плейлист: `half = width()/2`, обложка `0,0,half,height`,
+  плейлист и биография `half,0,width-half,height`, детали и проводник — весь `rect()`, библиотека — правая
+  половина либо весь `rect()` при `libraryFullLayout()`.
+- `lowerbarwidget.cpp/.h` — нижняя панель, всё вручную. **Метрики:** `struct Metrics` (в `.h`) заполняется в
+  **`metrics()` (194)**: `seekbarX/W/H/Y`, `btnSize`, `btnSpacing`, `btnY`, `volumeBar`, `edgeMargin`,
+  `textMargin`; высота — `updateFixedHeight()` (189), `setFixedHeight(scaleI(120))`. **Кнопки:**
+  `layoutButtons()` (223); в `paintEvent` (242) вызовы `drawButton(...)` (420–425), сама отрисовка —
+  `drawButton` (453). Текст и seekbar — `paintEvent` (~321, ~395); перемотка — `m_seeking`, `inSeekbar`.
+- `lyricswidget.cpp/.h` — текст песни. **Размытие обложки — `updateBlurredCover()` (476)**, подключено к
+  `m_theme->coverChanged` (84): обложка → 24×24, затем 12×12 → 48×48 (`SmoothTransformation`), растягивается
+  и затемняется; результат — `m_blurred` (`QPixmap`), рисуется в `paintEvent` (~781).
+- `artworkwidget.cpp/.h` — обложка: `updateScaled()` (95), `paintEvent` (157), `resizeEvent` (66),
+  `wheelEvent` (73), `mouseDoubleClickEvent` (83, `cycleAlbumArt`).
+- `colorengine.cpp/.h` — `Palette`, `ColorEngine`: `QJSEngine` выполняет `:/georgia/georgia-colors.js`,
+  `compute(...)` (97) зовёт `georgiaComputeColors`. **Отсюда зависимость от Qt6Qml.dll.**
+- `colorscheme.cpp/.h` — `SchemeColour`, `extractColourScheme(QImage, maxCount, minChroma)` (81): цвета обложки.
+- `playlistwidget.cpp/.h` — плейлист (1651 строка): строки, обложки, drag&drop, меню, пресеты.
+- `librarywidget.cpp/.h` — библиотека fooyin в оформлении Georgia.
+- `explorerwidget.cpp/.h` — панель Library Explorer (`QWidget`, не `FyWidget`).
+- `detailswidget.cpp/.h` — вкладка Details (`struct GridRow`).
+- `biographywidget.cpp/.h` — биография артиста, текст по сети (`QNetworkAccessManager`).
+
+
+
+
