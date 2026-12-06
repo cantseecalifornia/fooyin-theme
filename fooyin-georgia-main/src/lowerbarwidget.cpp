@@ -8,7 +8,6 @@
 #include <core/track.h>
 #include <utils/settings/settingsmanager.h>
 
-#include <QFontMetricsF>
 #include <QMouseEvent>
 #include <QPainter>
 #include <QPainterPath>
@@ -16,7 +15,6 @@
 #include <QTimerEvent>
 
 #include <algorithm>
-#include <array>
 #include <cmath>
 
 using namespace Qt::StringLiterals;
@@ -183,7 +181,9 @@ QString LowerBarWidget::layoutName() const
 
 void LowerBarWidget::saveLayoutData(QJsonObject& layout)
 {
-    layout[QString::fromLatin1(CompactLayoutKey)] = CompactLayoutVersion;
+    // QJsonObject::operator[] takes a _L1 literal (a QString key does not compile here).
+    // This text must stay equal to CompactLayoutKey, which scans older saved layouts.
+    layout["CompactLayout"_L1] = CompactLayoutVersion;
 }
 
 void LowerBarWidget::loadLayoutData(const QJsonObject& layout)
