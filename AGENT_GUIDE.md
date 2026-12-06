@@ -258,7 +258,7 @@ endif()
 - Искажённые символы в строках: нет `/utf-8`.
 - Ошибки линковки с Qt или fooyin: версия Qt не совпадает с версией из `sdk-manifest.json`, или не найден префикс SDK в `CMAKE_PREFIX_PATH`.
 - Не находится `Fooyin`: `CMAKE_PREFIX_PATH` указывает не на папку, где лежит `sdk-manifest.json`.
-- `error C2676: binary '[': 'QJsonObject' does not define this operator ...`: `QJsonObject::operator[]` принимает `QLatin1StringView` (литерал `"ключа"_L1`), но **не** `QString`. Не пиши `layout[QString::fromLatin1(...)]` — пиши `layout["ключ"_L1]`. Ровно на этом упала первая сборка компактного режима.
+- `error C2676: binary '[': 'QJsonObject' does not define this operator ...` на строке вида `layout["key"_L1] = value;`: **C2676 на QJsonObject = не подключён `<QJsonObject>`, а не тип ключа.** Класс приходит в `.cpp` только forward-объявлением (через `fywidget.h`), а для ссылки в объявлении метода этого достаточно, поэтому заголовок компилируется и ошибка вылезает только при вызове `operator[]`. Лечится добавлением `#include <QJsonObject>` в `.cpp`. Тип ключа (`"key"_L1` или `QString`) здесь ни при чём — менять его бессмысленно. Ровно на этом дважды упала сборка компактного режима.
 
 ## Приложение В. Черновик задачи `windows-x64` для build.yml
 

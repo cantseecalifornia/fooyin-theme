@@ -8,6 +8,7 @@
 #include <core/track.h>
 #include <utils/settings/settingsmanager.h>
 
+#include <QJsonObject>
 #include <QMouseEvent>
 #include <QPainter>
 #include <QPainterPath>
@@ -181,8 +182,7 @@ QString LowerBarWidget::layoutName() const
 
 void LowerBarWidget::saveLayoutData(QJsonObject& layout)
 {
-    // QJsonObject::operator[] takes a _L1 literal (a QString key does not compile here).
-    // This text must stay equal to CompactLayoutKey, which scans older saved layouts.
+    // The key text must stay equal to CompactLayoutKey, which scans older saved layouts.
     layout["CompactLayout"_L1] = CompactLayoutVersion;
 }
 
