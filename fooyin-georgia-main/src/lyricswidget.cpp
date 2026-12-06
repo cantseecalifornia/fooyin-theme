@@ -1,11 +1,13 @@
 #include "lyricswidget.h"
 
+#include "backdropwidget.h"
 #include "georgiatheme.h"
 
 #include <core/player/playercontroller.h>
 #include <utils/settings/settingsmanager.h>
 
 #include <QCryptographicHash>
+#include <QColor>
 #include <QDir>
 #include <QJsonDocument>
 #include <QJsonObject>
@@ -82,6 +84,8 @@ LyricsWidget::LyricsWidget(GeorgiaTheme* theme, QWidget* parent)
         update();
     });
     QObject::connect(m_theme, &GeorgiaTheme::coverChanged, this, &LyricsWidget::updateBlurredCover);
+    // the backdrop crossfades on a track change: repaint with it, like the other panels do
+    QObject::connect(m_theme->backdrop(), &Backdrop::changed, this, qOverload<>(&QWidget::update));
     QObject::connect(m_theme, &GeorgiaTheme::panelChanged, this, [this]() {
         if(m_modern != m_theme->lyricsModern()) {
             QResizeEvent ev{size(), size()};
@@ -778,7 +782,13 @@ void LyricsWidget::paintEvent(QPaintEvent* /*event*/)
 void LyricsWidget::paintModern(QPainter& p)
 {
     const Palette& pal = m_theme->palette();
-    if(!m_blurred.isNull()) {
+    const bool compact = m_theme->compactMode();
+    // In the compact layout the whole window shares one blurred backdrop: paint this widget's band of
+    // it, so the lyrics panel matches the top menu and the lower bar instead of showing a seam.
+    if(compact) {
+        m_theme->backdrop()->paint(p, this);
+    }
+    else if(!m_blurred.isNull()) {
         p.drawPixmap(0, 0, m_blurred);
     }
     else {
@@ -789,7 +799,8 @@ void LyricsWidget::paintModern(QPainter& p)
     }
 
     // text colour: white over the darkened cover, otherwise the panel's text colour
-    const QColor base = !m_blurred.isNull() ? QColor{255, 255, 255} : pal.p(u"row_title_normal"_s);
+    const bool overBackdrop = !m_blurred.isNull() || compact;
+    const QColor base = overBackdrop ? QColor{255, 255, 255} : pal.p(u"row_title_normal"_s);
     const QFont font  = modernFont();
     const double lh   = m_lineHeight;
     const double tf   = std::clamp((lh - m_scroll) / lh, 0.0, 1.0); // 0 -> 1 while the new line settles in

@@ -59,7 +59,7 @@ Playlist и Library — разные вещи, но занимают одно и
 ## Задачи 4 (TASKS_4.md)
 - [x] 4а Акцентный цвет и органы управления нижней панели — правки внесены, **не собрано**
 - [x] 4б Ползунок громкости виден всегда — правки внесены, **не собрано**
-- [ ] 4в Единый фон без швов (Lyrics и Backdrop)
+- [x] 4в Единый фон без швов (Lyrics и Backdrop) — правки внесены, **не собрано**
 - [ ] 4г Остальные разделы в стиле Lyrics
 
 ## Заметки (только то, что нужно помнить следующей сессии)
@@ -458,6 +458,82 @@ Commit и Push — за человеком (сообщение: «Phase 4a: comp
 - Ширина 60 px — минимум; на окне уже примерно 560 px логической ширины полоса всё равно может
   выйти за правый край, это ограничение задания, а не проверенный результат.
 
+### Задача 4в: единый фон без швов (сделано, локально не собрано)
+
+Причина шва была ровно та, что описана в задании: `LyricsWidget` строил **собственный** размытый фон
+(`updateBlurredCover` → `m_blurred`) и растягивал его по своей панели с затемнением `QColor{0,0,0,115}`,
+а верхняя панель, обложка и нижняя панель рисовали полосы **общего** `Backdrop` с затемнением
+`0,0,0,150`. Разные изображения (разный кроп при растяжении) и разная яркость — отсюда видимая граница
+сверху и снизу от текста песен.
+
+Правки только в `src/lyricswidget.cpp` (13 добавленных строк, 2 изменённых). `.h` не менялся,
+`m_blurred` и `updateBlurredCover()` оставлены как есть — они нужны для некомпактного режима.
+
+1. **Подключён `Backdrop`** (`#include "backdropwidget.h"`). Раньше файл его не знал: тип приходил
+   только косвенно через `georgiatheme.h`, где `Backdrop` — forward-объявление (для `Backdrop*` этого
+   хватало, но не для вызова `paint`). Это ровно тот класс ошибки, на котором дважды упала сборка
+   (`QJsonObject` в `lowerbarwidget.cpp`), поэтому include добавлен явно.
+2. **`paintModern`: в компактном режиме фон — общий `Backdrop`.** Развилка:
+   `if(compact) m_theme->backdrop()->paint(p, this);` — панель рисует свою полосу того же
+   общеоконного изображения, что верхняя панель, обложка и нижняя панель. Иначе поведение прежнее:
+   `m_blurred` (некомпактный режим) либо сплошная заливка палитры. Собственное затемнение `0,0,0,115`
+   в компактном режиме не накладывается — затемнение теперь одно на всех, внутри `Backdrop`
+   (`BackdropDim = 150` в `backdropwidget.cpp`). Отдельного слоя поверх панели не добавлено.
+3. **Цвет текста.** Условие выбора белого было `!m_blurred.isNull()`; теперь
+   `const bool overBackdrop = !m_blurred.isNull() || compact;`. В компактном режиме `m_blurred` может
+   быть пустым (он не пересчитывается, если панель нулевого размера), и без этой добавки текст стал бы
+   тёмным на тёмном фоне.
+4. **Подписка на `Backdrop::changed`** в конструкторе, сразу после подписки на `coverChanged`:
+   `QObject::connect(m_theme->backdrop(), &Backdrop::changed, this, qOverload<>(&QWidget::update));` —
+   точно так же, как в `TopMenuWidget` (там строка 109) и `ArtworkWidget` (41). Без неё кроссфейд
+   350 мс шёл бы мимо панели текстов, и она отставала бы на кадр.
+5. **Пункт 4 задания (убрать линии и тени на стыках) проверен, новых правок не потребовал.**
+   В `lowerbarwidget.cpp` градиент `PANEL BOTTOM SHADOW` лежит **после** `if(m.compact) { ...; return; }`
+   (строки 342–347), то есть в компактном режиме до него управление не доходит. В `mainpanelwidget.cpp`
+   `paintEvent` нет вовсе — только у вспомогательного `FadeOverlay`. В `artworkwidget.cpp` оба
+   градиента (`ALBUM ART SHADOWS`, `PANEL MIDDLE SHADOW`) уже обёрнуты в `!isCompact`, а верхнюю панель
+   агент исправил в прошлой сессии (`if(!compact)` вокруг `PANEL TOP SHADOW`). Единственный источник
+   границы оставался в `lyricswidget.cpp` — он и устранён.
+6. **Пункт 5 задания (пересчёт координат) проверен: `Backdrop::paint` уже корректен.**
+   `paintBand` берёт `widget->mapTo(window, QPoint{0,0})` и строит прямоугольник
+   `{-origin.x(), -origin.y(), windowSize}`, рисуя в координатах виджета. `LyricsWidget` лежит внутри
+   `MainPanelWidget` со смещением на высоту верхней панели (40 px), поэтому без этого сдвига полоса
+   была бы сдвинута вниз. Пересчёт есть, править нечего. Заодно это значит, что стык верхней панели
+   и панели текстов теперь совпадает попиксельно, а не только по яркости.
+
+**Проверка include (обязательная по `TASKS_4.md`).** Классы, использованные в правленом файле как
+полный тип: `Backdrop` — добавлен `#include "backdropwidget.h"` (см. пункт 1);
+`QColor` — добавлен явный `#include <QColor>` (строка 10), хотя он и раньше приходил транзитивно через
+`<QPainter>`; в файле `QColor` используется как полный тип в 15 местах, включая новую строку 803;
+`GeorgiaTheme` — `#include "georgiatheme.h"` уже был; `QPainter` — `<QPainter>` уже был;
+`QWidget` (`QWidget::update`) — приходит через `lyricswidget.h` (`#include <QWidget>`);
+`qOverload` — из `<QtGlobal>`, приходит через любой Qt-заголовок. Ничего больше не добавлено.
+
+**Локально не собрано** (правило 2). На компьютер человека ничего не устанавливалось (правило 1).
+Commit и Push — за человеком (сообщение: «Phase 4c: unified backdrop for lyrics»).
+
+**Что НЕ проверено.**
+- Компиляция и линковка 4а+4б+4в на GitHub не запускались ни разу. В частности не проверено, что
+  `qOverload<>(&QWidget::update)` в этом контексте разрешается так же, как в `TopMenuWidget`.
+- Визуально не проверено главное: исчез ли шов на самом деле. Проверить можно только скриншотом
+  страницы Lyrics на границе с верхней панелью и с нижней панелью.
+- Не проверено, достаточно ли затемнения `150` для читаемости текста песен: в некомпактном режиме
+  тексты затемнялись на `115`, в компактном теперь `150`. Если текст покажется слишком бледным,
+  править надо **только** `BackdropDim` в `backdropwidget.cpp` (задание, пункт 3), а не добавлять слой
+  на панель.
+- Не проверено, нет ли расхождения по вертикали из-за того, что `LyricsWidget` в компактном режиме
+  занимает не всю панель, а `m_artRect` обложки: фон общий, но панель текстов может быть уже/уже
+  позиционирована иначе, чем панель обложки.
+- Задача 4г (Library, Biography, Details, Library Explorer) не начата.
+
+### Задача 4в: что было до правки (для отката)
+
+`paintModern` начинался так: `const Palette& pal = m_theme->palette();` затем
+`if(!m_blurred.isNull()) { p.drawPixmap(0, 0, m_blurred); } else { p.fillRect(...); }`, и ниже
+`const QColor base = !m_blurred.isNull() ? QColor{255, 255, 255} : pal.p(u"row_title_normal"_s);`.
+Подписки на `Backdrop::changed` в конструкторе не было; `#include "backdropwidget.h"` и
+`#include <QColor>` отсутствовали. Откат = вернуть эти строки и удалить подписку.
+
 ### Задача 4б: что было до правки (для отката)
 
 `paintCompact`: блок `if(m_volumeReveal > 0) { ... }` с `setClipRect`, `setOpacity`, тёмным
@@ -491,7 +567,7 @@ Commit и Push — за человеком (сообщение: «Phase 4a: comp
 - `topmenuwidget.cpp/.h` — верхнее меню. **`m_buttons` строится в конструкторе (94–104):** `Menu`, пункты `MenuButtons`, `Options`, панельные `Details/Library/Biography/Lyrics/Rating`, `Minimize/Maximize/Close`. Размеры — `layout()` (~433), отрисовка — `paintEvent` (463). **Клик меняет панель в `openMenu(index)`** (индекс по `m_buttons[i].rect.contains(pos)`, ~552, вызов из `mouseReleaseEvent`): `Details` → `setDetailsShown(!detailsShown())`, `Library`/`Biography` → `toggleSidePanel(SidePanel::…)`, `Lyrics` → `setLyricsShown(…)`, `Rating` → меню, `Menu`/`Options` → `setExpanded`/QMenu, системные → `triggerCaption`.
 - `mainpanelwidget.cpp/.h` — центр. **`updatePanels()` (134):** читает `lyricsShown()`, `sidePanel()`, `detailsShown()`, `libraryFullLayout()`; `fullLibrary = showLibrary && libraryFullLayout()` (155); обложка скрыта при `details || fullLibrary` (157); библиотека — весь `rect()` в полном режиме, иначе правая половина (159–160); в конце `placeLyrics()` и `FadeOverlay`. Подписан на `panelChanged` (85). **`resizeEvent` (281)** — раскладка обложка/плейлист: `half = width()/2`, обложка `0,0,half,height`, плейлист и биография `half,0,width-half,height`, детали и проводник — весь `rect()`, библиотека — правая половина либо весь `rect()` при `libraryFullLayout()`.
 - `lowerbarwidget.cpp/.h` — нижняя панель, всё вручную. **Метрики:** `struct Metrics` (в `.h`) заполняется в **`metrics()` (194)**: `seekbarX/W/H/Y`, `btnSize`, `btnSpacing`, `btnY`, `volumeBar`, `edgeMargin`, `textMargin`; высота — `updateFixedHeight()` (189), `setFixedHeight(scaleI(120))`. **Кнопки:** `layoutButtons()` (223); в `paintEvent` (242) вызовы `drawButton(...)` (420–425), сама отрисовка — `drawButton` (453). Текст и seekbar — `paintEvent` (~321, ~395); перемотка — `m_seeking`, `inSeekbar`. **После фазы 2б:** значок центрируется в `drawButton`/`drawLayer` по `tightBoundingRect`; номер трека не выводится (`trackNumber` помечена `[[maybe_unused]]`); `oneLine = false`, `twoLines = true`. Номера строк ниже — до правок. **После 4а:** в `paintCompact` и `drawCompactButton` акцент берётся из `m_theme->compactAccent()` (локальная `pal` там удалена); круг play/pause получил тёмную обводку `QColor{0,0,0,90}` на 2 px больше круга. **После 4б:** в компактной ветке `metrics()` высота `volumeBar` = `m.seekbarH`, ширина `clamp(..., scale(60), scale(100))`; в `paintCompact` полоса громкости рисуется всегда (без `m_volumeReveal`), стиль сикбара + ручка `seekbarKnob*0.8`; значок динамика в компактном режиме декоративен (`decorativeVolume`); в `triggerButton`/`mouseMoveEvent`/`mousePressEvent`/`wheelEvent` вместо `m_showVolumeBar` стоит `(compact() || m_showVolumeBar)`.
-- `lyricswidget.cpp/.h` — текст песни. **Размытие обложки — `updateBlurredCover()` (476)**, подключено к `m_theme->coverChanged` (84): обложка → 24×24, затем 12×12 → 48×48 (`SmoothTransformation`), растягивается и затемняется; результат — `m_blurred` (`QPixmap`), рисуется в `paintEvent` (~781).
+- `lyricswidget.cpp/.h` — текст песни. **Размытие обложки — `updateBlurredCover()` (476)**, подключено к `m_theme->coverChanged` (84): обложка → 24×24, затем 12×12 → 48×48 (`SmoothTransformation`), растягивается и затемняется; результат — `m_blurred` (`QPixmap`), рисуется в `paintEvent` (~781). **После 4в:** в `paintModern` при `m_theme->compactMode()` фон рисует общий `Backdrop` (`m_theme->backdrop()->paint(p, this)`), `m_blurred` и его затемнение `0,0,0,115` в компактном режиме не используются (остались для некомпактного); белый цвет текста выбирается по `!m_blurred.isNull() || compact`; в конструкторе добавлена подписка на `Backdrop::changed`; добавлены `#include "backdropwidget.h"` и `#include <QColor>`.
 - `artworkwidget.cpp/.h` — обложка: `updateScaled()` (95), `paintEvent` (157), `resizeEvent` (66), `wheelEvent` (73), `mouseDoubleClickEvent` (83, `cycleAlbumArt`).
 - `colorengine.cpp/.h` — `Palette`, `ColorEngine`: `QJSEngine` выполняет `:/georgia/georgia-colors.js`, `compute(...)` (97) зовёт `georgiaComputeColors`. **Отсюда зависимость от Qt6Qml.dll.**
 - `colorscheme.cpp/.h` — `SchemeColour`, `extractColourScheme(QImage, maxCount, minChroma)` (81): цвета обложки.
