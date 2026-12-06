@@ -58,7 +58,7 @@ Playlist и Library — разные вещи, но занимают одно и
 
 ## Задачи 4 (TASKS_4.md)
 - [x] 4а Акцентный цвет и органы управления нижней панели — правки внесены, **не собрано**
-- [ ] 4б Ползунок громкости виден всегда
+- [x] 4б Ползунок громкости виден всегда — правки внесены, **не собрано**
 - [ ] 4в Единый фон без швов (Lyrics и Backdrop)
 - [ ] 4г Остальные разделы в стиле Lyrics
 
@@ -415,6 +415,58 @@ Commit и Push — за человеком (сообщение: «Phase 4a: comp
 - Порог `s < 0.28` для «серой» обложки и границы `clamp` взяты из задания, на реальных обложках
   не подбирались.
 
+### Задача 4б: ползунок громкости виден всегда (сделано, локально не собрано)
+
+Правки только в `src/lowerbarwidget.cpp`; `.h` не менялся (использован существующий `compact()`).
+Обычный (некомпактный) режим не тронут: `paintEvent` → `if(m_compact) ... return;`, значит его ветка
+с анимацией `m_volumeReveal` и автоскрытием осталась как была.
+
+1. **`paintCompact` — полоса громкости рисуется всегда.** Условие `if(m_volumeReveal > 0)` и
+   `setClipRect`/`setOpacity` убраны: полоса рисуется прямо в теле функции. Вид в стиле сикбара:
+   `Antialiasing` включён, незаполненная часть — `QColor{255,255,255,60}`, заполненная — `accent`
+   (`m_theme->compactAccent()` из 4а), закругление радиусом `v.height()/2`, круглая ручка радиусом
+   `m.seekbarKnob * 0.8 / 2` тем же акцентом (при перетаскивании `accent.lighter(130)`) с тёмной
+   подложкой `QColor{0,0,0,90}` на 1 px больше, как у ручки сикбара.
+2. **`metrics()`, компактная ветка.** Высота полосы стала `m.seekbarH` (4 px, как у сикбара) вместо
+   `scale(12)`; ширина ограничена снизу `scale(60)`: было `clamp(..., 0.0, scale(100))`, стало
+   `clamp(..., scale(60), scale(100))`. `volX` считается как раньше — сразу за кнопкой громкости,
+   то есть полоса начинается правее всего ряда кнопок и на узком окне на кнопки не налезает.
+3. **Значок динамика стал декоративным в компактном режиме:** в `triggerButton` ветка `Btn::Volume`
+   при `compact()` сразу делает `break` (клик ничего не делает, `m_showVolumeBar` не переключается);
+   в `drawCompactButton` добавлен флаг `decorativeVolume`, который отключает и подсветку при
+   наведении, и осветление значка. В обычном режиме клик по динамику работает как раньше.
+4. **Интерактивность:** в `mouseMoveEvent` (курсор), `mousePressEvent` (начало перетаскивания) и
+   `wheelEvent` (колесо) условие `m_showVolumeBar && inVolumeBar(pos)` заменено на
+   `(compact() || m_showVolumeBar) && inVolumeBar(pos)`. То есть в компактном режиме полоса ловит
+   клик/перетаскивание/колесо без требования «открытости», а в обычном режиме — только после
+   открытия кнопкой. Сами обработчики (`setVolumeFromX`, `Btn::Volume` в колесе) не менялись.
+
+**Проверка include (обязательная по `TASKS_4.md`).** Новых типов 4б не вводит: `QColor`
+(`#include <QColor>` уже есть, добавлен в 4а), `QPainter`/`QPointF`/`QRectF` (`<QPainter>`),
+`std::floor`/`std::clamp`/`std::max` (`<algorithm>`, `<cmath>` уже есть), `Settings::Core::OutputVolume`
+(`<core/coresettings.h>` уже есть), `GeorgiaTheme` (`"georgiatheme.h"` уже есть). Ничего не добавлено,
+потому что всё уже подключено; `lowerbarwidget.h` не менялся.
+
+**Локально не собрано** (правило 2). Commit и Push — за человеком
+(сообщение: «Phase 4b: always-visible volume slider»).
+
+**Что НЕ проверено.**
+- Компиляция и линковка 4а+4б на GitHub ещё не запускались.
+- Не проверено визуально: не налезает ли полоса на кнопки на самом узком окне; видна ли ручка при
+  громкости 0 (ручка рисуется на левом краю полосы) и при 100% (на правом краю); совпадает ли
+  высота 4 px с сикбаром после масштабирования Windows 125%/150%.
+- Ширина 60 px — минимум; на окне уже примерно 560 px логической ширины полоса всё равно может
+  выйти за правый край, это ограничение задания, а не проверенный результат.
+
+### Задача 4б: что было до правки (для отката)
+
+`paintCompact`: блок `if(m_volumeReveal > 0) { ... }` с `setClipRect`, `setOpacity`, тёмным
+прямоугольником `QColor{0,0,0,120}` и заполнением высотой `v.height() - scale(4)`.
+`metrics()`: `const double volH = m_theme->scale(12);` и
+`const double volW = std::clamp(ww - volX - m.edgeMargin, 0.0, m_theme->scale(100));`.
+`drawCompactButton`: без флага `decorativeVolume`.
+`triggerButton`, `mouseMoveEvent`, `mousePressEvent`, `wheelEvent`: условие `m_showVolumeBar && inVolumeBar(pos)`.
+
 ### Задача 4а: что было до правки (для отката)
 
 В компактных функциях `paintCompact` и `drawCompactButton` акцент брался из палитры напрямую:
@@ -438,7 +490,7 @@ Commit и Push — за человеком (сообщение: «Phase 4a: comp
 - `georgiatheme.cpp/.h` — состояние темы. **Настройки, меняющие панели:** `m_sidePanel` (по умолчанию `Playlist`), `m_detailsShown`, `m_lyricsShown`, `libraryFullLayout`; плюс `themeKey`, `spinDiscArt`. **Сигнал `panelChanged()`** эмитится из `toggleSidePanel`, `setDetailsShown`, `setLyricsShown`, `setLyricsFullLayout`, `setLibraryFullLayout` (142–223); ещё `paletteChanged`, `coverChanged`, `trackChanged`. Методы: `handleTrackChanged`, `requestCover`, `applyCover`, `cycleAlbumArt`, `recomputeColours`, `loadFonts`. Здесь же `enum class SidePanel {Playlist, Library, Biography}`. **После 4а:** `compactAccent()` и `static onAccent()` сразу после `setCompactMode()`; include `QColor` и `algorithm` добавлены явно.
 - `topmenuwidget.cpp/.h` — верхнее меню. **`m_buttons` строится в конструкторе (94–104):** `Menu`, пункты `MenuButtons`, `Options`, панельные `Details/Library/Biography/Lyrics/Rating`, `Minimize/Maximize/Close`. Размеры — `layout()` (~433), отрисовка — `paintEvent` (463). **Клик меняет панель в `openMenu(index)`** (индекс по `m_buttons[i].rect.contains(pos)`, ~552, вызов из `mouseReleaseEvent`): `Details` → `setDetailsShown(!detailsShown())`, `Library`/`Biography` → `toggleSidePanel(SidePanel::…)`, `Lyrics` → `setLyricsShown(…)`, `Rating` → меню, `Menu`/`Options` → `setExpanded`/QMenu, системные → `triggerCaption`.
 - `mainpanelwidget.cpp/.h` — центр. **`updatePanels()` (134):** читает `lyricsShown()`, `sidePanel()`, `detailsShown()`, `libraryFullLayout()`; `fullLibrary = showLibrary && libraryFullLayout()` (155); обложка скрыта при `details || fullLibrary` (157); библиотека — весь `rect()` в полном режиме, иначе правая половина (159–160); в конце `placeLyrics()` и `FadeOverlay`. Подписан на `panelChanged` (85). **`resizeEvent` (281)** — раскладка обложка/плейлист: `half = width()/2`, обложка `0,0,half,height`, плейлист и биография `half,0,width-half,height`, детали и проводник — весь `rect()`, библиотека — правая половина либо весь `rect()` при `libraryFullLayout()`.
-- `lowerbarwidget.cpp/.h` — нижняя панель, всё вручную. **Метрики:** `struct Metrics` (в `.h`) заполняется в **`metrics()` (194)**: `seekbarX/W/H/Y`, `btnSize`, `btnSpacing`, `btnY`, `volumeBar`, `edgeMargin`, `textMargin`; высота — `updateFixedHeight()` (189), `setFixedHeight(scaleI(120))`. **Кнопки:** `layoutButtons()` (223); в `paintEvent` (242) вызовы `drawButton(...)` (420–425), сама отрисовка — `drawButton` (453). Текст и seekbar — `paintEvent` (~321, ~395); перемотка — `m_seeking`, `inSeekbar`. **После фазы 2б:** значок центрируется в `drawButton`/`drawLayer` по `tightBoundingRect`; номер трека не выводится (`trackNumber` помечена `[[maybe_unused]]`); `oneLine = false`, `twoLines = true`. Номера строк ниже — до правок. **После 4а:** в `paintCompact` и `drawCompactButton` акцент берётся из `m_theme->compactAccent()` (локальная `pal` там удалена); круг play/pause получил тёмную обводку `QColor{0,0,0,90}` на 2 px больше круга.
+- `lowerbarwidget.cpp/.h` — нижняя панель, всё вручную. **Метрики:** `struct Metrics` (в `.h`) заполняется в **`metrics()` (194)**: `seekbarX/W/H/Y`, `btnSize`, `btnSpacing`, `btnY`, `volumeBar`, `edgeMargin`, `textMargin`; высота — `updateFixedHeight()` (189), `setFixedHeight(scaleI(120))`. **Кнопки:** `layoutButtons()` (223); в `paintEvent` (242) вызовы `drawButton(...)` (420–425), сама отрисовка — `drawButton` (453). Текст и seekbar — `paintEvent` (~321, ~395); перемотка — `m_seeking`, `inSeekbar`. **После фазы 2б:** значок центрируется в `drawButton`/`drawLayer` по `tightBoundingRect`; номер трека не выводится (`trackNumber` помечена `[[maybe_unused]]`); `oneLine = false`, `twoLines = true`. Номера строк ниже — до правок. **После 4а:** в `paintCompact` и `drawCompactButton` акцент берётся из `m_theme->compactAccent()` (локальная `pal` там удалена); круг play/pause получил тёмную обводку `QColor{0,0,0,90}` на 2 px больше круга. **После 4б:** в компактной ветке `metrics()` высота `volumeBar` = `m.seekbarH`, ширина `clamp(..., scale(60), scale(100))`; в `paintCompact` полоса громкости рисуется всегда (без `m_volumeReveal`), стиль сикбара + ручка `seekbarKnob*0.8`; значок динамика в компактном режиме декоративен (`decorativeVolume`); в `triggerButton`/`mouseMoveEvent`/`mousePressEvent`/`wheelEvent` вместо `m_showVolumeBar` стоит `(compact() || m_showVolumeBar)`.
 - `lyricswidget.cpp/.h` — текст песни. **Размытие обложки — `updateBlurredCover()` (476)**, подключено к `m_theme->coverChanged` (84): обложка → 24×24, затем 12×12 → 48×48 (`SmoothTransformation`), растягивается и затемняется; результат — `m_blurred` (`QPixmap`), рисуется в `paintEvent` (~781).
 - `artworkwidget.cpp/.h` — обложка: `updateScaled()` (95), `paintEvent` (157), `resizeEvent` (66), `wheelEvent` (73), `mouseDoubleClickEvent` (83, `cycleAlbumArt`).
 - `colorengine.cpp/.h` — `Palette`, `ColorEngine`: `QJSEngine` выполняет `:/georgia/georgia-colors.js`, `compute(...)` (97) зовёт `georgiaComputeColors`. **Отсюда зависимость от Qt6Qml.dll.**

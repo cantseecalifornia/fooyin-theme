@@ -254,14 +254,16 @@ LowerBarWidget::Metrics LowerBarWidget::metrics() const
         m.btnY    = std::round(m.seekbarY - m_theme->scale(CompactButtonGap) - m.btnSize);
         m.titleY  = m_theme->scale(CompactTitleTop);
 
-        // The volume slider slides out to the right of the volume button (last in the row),
-        // clamped so it can never run off a narrow window.
+        // The volume slider sits to the right of the volume button (last in the row). It is always
+        // on show in the compact layout and is styled like the seekbar, so it gets the same thin
+        // height; it is never narrower than 60 px, and starting past the transport row keeps it
+        // clear of the buttons on a narrow window.
         const int shown    = static_cast<int>(CompactButtons.size());
         const double total = m.btnSize * shown + m.btnSpacing * (shown - 1);
         const double rowX  = (ww - total) * 0.5;
         const double volX  = rowX + (m.btnSize + m.btnSpacing) * (shown - 1) + m.btnSize + m_theme->scale(10);
-        const double volH  = m_theme->scale(12);
-        const double volW  = std::clamp(ww - volX - m.edgeMargin, 0.0, m_theme->scale(100));
+        const double volH  = m.seekbarH;
+        const double volW  = std::clamp(ww - volX - m.edgeMargin, m_theme->scale(60), m_theme->scale(100));
         m.volumeBar = {volX, m.btnY + (m.btnSize - volH) / 2, volW, volH};
         return m;
     }
@@ -660,21 +662,28 @@ void LowerBarWidget::paintCompact(QPainter& p, const Metrics& m)
         drawCompactButton(p, btn, icon);
     }
 
-    // * Volume bar (revealed by the volume button, as in the default layout) * //
-    if(m_volumeReveal > 0) {
-        p.save();
-        p.setRenderHint(QPainter::Antialiasing, false);
-        const QRectF& v = m.volumeBar;
-        p.setClipRect(QRectF{v.x() - 6, 0, (v.width() + 12) * m_volumeReveal, static_cast<double>(height())});
-        p.setOpacity(m_volumeReveal);
+    // * Volume bar: always on show in the compact layout, drawn like the seekbar * //
+    {
+        const QRectF& v     = m.volumeBar;
         const double volume = std::clamp(m_theme->settings()->value<Settings::Core::OutputVolume>(), 0.0, 1.0);
-        const double fillW2 = std::ceil(v.width() * volume);
-        p.fillRect(QRectF{v.x() - m_theme->scale(2), v.y() + 2, v.width() + m_theme->scale(2), v.height()},
-                   QColor{0, 0, 0, 120});
-        p.fillRect(QRectF{v.x(), v.y() + 4, std::max(0.0, fillW2 - m_theme->scale(2)),
-                          v.height() - m_theme->scale(4)},
-                   accent);
-        p.restore();
+        const double fillW2 = std::floor(v.width() * volume);
+
+        // Antialiasing has to be switched on for this part: the corners are rounded.
+        p.setRenderHint(QPainter::Antialiasing, true);
+        p.setPen(Qt::NoPen);
+        p.setBrush(QColor{255, 255, 255, 60});
+        p.drawRoundedRect(v, v.height() / 2, v.height() / 2);
+
+        if(fillW2 > 0) {
+            p.setBrush(accent);
+            p.drawRoundedRect(QRectF{v.x(), v.y(), fillW2, v.height()}, v.height() / 2, v.height() / 2);
+        }
+        // A small round handle, in the same accent, a little smaller than the seekbar's.
+        const double knobR2 = m.seekbarKnob * 0.8 / 2;
+        p.setBrush(QColor{0, 0, 0, 90});
+        p.drawEllipse(QPointF{v.x() + fillW2, v.center().y()}, knobR2 + 1, knobR2 + 1);
+        p.setBrush(m_volumeDrag ? accent.lighter(130) : accent);
+        p.drawEllipse(QPointF{v.x() + fillW2, v.center().y()}, knobR2, knobR2);
     }
 }
 
@@ -687,6 +696,9 @@ void LowerBarWidget::drawCompactButton(QPainter& p, int index, const QString& ic
         return;
     }
     const bool isPlay    = index == Btn::PlayPause;
+    // The compact layout always shows the slider, so the volume glyph is decorative there: it gets
+    // no hover/down feedback, and a click does nothing (see triggerButton).
+    const bool decorativeVolume = index == Btn::Volume && compact();
     const QColor accent  = m_theme->compactAccent();
     const double size    = btn.rect.width();
     const QFont font     = m_theme->symbols(std::round(isPlay ? size * 0.42 : size * 0.5));
@@ -711,7 +723,7 @@ void LowerBarWidget::drawCompactButton(QPainter& p, int index, const QString& ic
         p.setBrush(fill);
         p.drawEllipse(QRectF{0, 0, size, size});
     }
-    else if(btn.hoverAlpha > 0 || btn.downAlpha > 0) {
+    else if(!decorativeVolume && (btn.hoverAlpha > 0 || btn.downAlpha > 0)) {
         const double alpha = std::max(btn.hoverAlpha, btn.downAlpha) / 255.0;
         p.setPen(Qt::NoPen);
         p.setBrush(QColor{255, 255, 255, static_cast<int>(30 * alpha)});
@@ -721,10 +733,10 @@ void LowerBarWidget::drawCompactButton(QPainter& p, int index, const QString& ic
     // The glyph carries the accent; on the accent-filled play/pause circle it flips to a colour that
     // reads against that fill.
     QColor iconColour = isPlay ? GeorgiaTheme::onAccent(accent) : accent;
-    if(!isPlay && btn.downAlpha > 0) {
+    if(!isPlay && !decorativeVolume && btn.downAlpha > 0) {
         iconColour = accent.lighter(130);
     }
-    else if(!isPlay && btn.hoverAlpha > 0) {
+    else if(!isPlay && !decorativeVolume && btn.hoverAlpha > 0) {
         iconColour = accent.lighter(115);
     }
     p.setFont(font);
@@ -919,6 +931,10 @@ void LowerBarWidget::triggerButton(int index)
             break;
         }
         case Btn::Volume:
+            // In the compact layout the slider is always on show, so the glyph does nothing there.
+            if(compact()) {
+                break;
+            }
             m_showVolumeBar = !m_showVolumeBar;
             m_volumeAnim->stop();
             m_volumeAnim->setStartValue(m_volumeReveal);
@@ -947,7 +963,7 @@ void LowerBarWidget::mouseMoveEvent(QMouseEvent* event)
         setButtonState(hovered, hovered >= 0 ? 1 : 0);
     }
 
-    const bool clickable = hovered >= 0 || inSeekbar(pos) || (m_showVolumeBar && inVolumeBar(pos));
+    const bool clickable = hovered >= 0 || inSeekbar(pos) || ((compact() || m_showVolumeBar) && inVolumeBar(pos));
     setCursor(clickable ? Qt::PointingHandCursor : Qt::ArrowCursor);
     FyWidget::mouseMoveEvent(event);
 }
@@ -965,7 +981,7 @@ void LowerBarWidget::mousePressEvent(QMouseEvent* event)
         setButtonState(btn, 2);
         return;
     }
-    if(m_showVolumeBar && inVolumeBar(pos)) {
+    if((compact() || m_showVolumeBar) && inVolumeBar(pos)) {
         m_volumeDrag = true;
         setVolumeFromX(pos.x());
         return;
@@ -1027,7 +1043,7 @@ void LowerBarWidget::wheelEvent(QWheelEvent* event)
     if(steps == 0) {
         return;
     }
-    if(buttonAt(pos) == Btn::Volume || (m_showVolumeBar && inVolumeBar(pos))) {
+    if(buttonAt(pos) == Btn::Volume || ((compact() || m_showVolumeBar) && inVolumeBar(pos))) {
         const double v = m_theme->settings()->value<Settings::Core::OutputVolume>();
         m_theme->settings()->set<Settings::Core::OutputVolume>(std::clamp(v + steps * 0.02, 0.0, 1.0));
         return;
