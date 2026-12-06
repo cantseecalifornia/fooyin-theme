@@ -25,12 +25,41 @@
 #include <QSettings>
 #include <QTimer>
 #include <QFile>
+#include <QEvent>
 #include <QSplitter>
 #include <QStandardPaths>
+
+#ifdef Q_OS_WIN
+#include <windows.h>
+#include <dwmapi.h>
+#endif
 
 using namespace Qt::StringLiterals;
 
 namespace {
+#ifdef Q_OS_WIN
+// Windows 11: ask DWM to round the corners of the frameless main window (ignored on Windows 10).
+class RoundedCornersFilter : public QObject
+{
+public:
+    using QObject::QObject;
+
+protected:
+    bool eventFilter(QObject* watched, QEvent* event) override
+    {
+        if(event->type() == QEvent::Show) {
+            if(auto* widget = qobject_cast<QWidget*>(watched); widget && widget->isWindow()) {
+                const auto hwnd              = reinterpret_cast<HWND>(widget->winId());
+                const DWORD cornerPreference = 2; // DWMWCP_ROUND
+                DwmSetWindowAttribute(hwnd, 33 /* DWMWA_WINDOW_CORNER_PREFERENCE */, &cornerPreference,
+                                      sizeof(cornerPreference));
+            }
+        }
+        return QObject::eventFilter(watched, event);
+    }
+};
+#endif
+
 QString splitterState(Qt::Orientation orientation, const QList<int>& sizes)
 {
     QSplitter splitter{orientation};
@@ -138,6 +167,9 @@ void GeorgiaPlugin::initialise(const GuiPluginContext& context)
         for(QWidget* widget : QApplication::topLevelWidgets()) {
             if(auto* mainWindow = qobject_cast<QMainWindow*>(widget); mainWindow && !mainWindow->isVisible()) {
                 mainWindow->setWindowFlag(Qt::FramelessWindowHint, true);
+#ifdef Q_OS_WIN
+                mainWindow->installEventFilter(new RoundedCornersFilter(mainWindow));
+#endif
             }
         }
     }

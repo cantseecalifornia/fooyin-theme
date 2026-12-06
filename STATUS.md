@@ -36,6 +36,7 @@ Plugin IID: `org.fooyin.fooyin.plugin/2`. Из `dist/build-info.json` и **со�
 - [x] 1 Сборка под Windows (задача `windows-x64` **зелёная**, артефакты получены)
 - [x] 2 Установка и проверка у человека (человек подтвердил: тема работает)
 - [ ] 2б Правки после проверки (PATCH_2b.md) — все 4 замены применены, сборка не запускалась
+- [ ] 2в Скругление окна (PATCH_2c.md) — все 3 замены применены, сборка не запускалась
 - [ ] 3 Флаг компактного режима + верхняя панель
 - [ ] 4 Страница Player
 - [ ] 5 Страница Library
@@ -155,6 +156,33 @@ Linux-задача больше не запускается (`total_count: 1` в
 Локальная сборка не запускалась (правило 2). Commit и Push — за человеком
 (сообщение: «Phase 2b: UI fixes»).
 
+### Фаза 2в: три правки из PATCH_2c.md применены (локально не собрано)
+Скругление углов безрамочного окна на Windows 11 через DWM. Все три фрагмента «Было» нашлись
+в файлах дословно, отличий не было даже в пробелах. Замены применены ровно по патчу.
+
+1. `src/georgiaplugin.cpp`, начало файла: добавлен `#include <QEvent>`; под `#ifdef Q_OS_WIN` —
+   `#include <windows.h>` и `<dwmapi.h>`; в `namespace {` перед `splitterState(...)` вставлен
+   класс `RoundedCornersFilter` (`eventFilter` на `QEvent::Show`, `DwmSetWindowAttribute` с
+   `DWMWA_WINDOW_CORNER_PREFERENCE = 33` и `DWMWCP_ROUND = 2`). Числа заданы явно, от версии
+   Windows SDK не зависят. Функция `splitterState` не тронута.
+2. `src/georgiaplugin.cpp`, `GeorgiaPlugin::initialise`: сразу после
+   `mainWindow->setWindowFlag(Qt::FramelessWindowHint, true)` под `#ifdef Q_OS_WIN` добавлена
+   строка `mainWindow->installEventFilter(new RoundedCornersFilter(mainWindow));`. Условие
+   `georgiaActive && hideTitleBar` и цикл по `topLevelWidgets()` не менялись.
+3. `CMakeLists.txt`: внутрь существующего `if(WIN32)` добавлена строка
+   `target_link_libraries(georgia PRIVATE dwmapi)`; блок `if(MSVC)` и всё остальное оставлено
+   как было. Смешения форм `target_link_libraries` (с ключевым словом и без) в файле нет:
+   других вызовов `target_link_libraries` для цели `georgia` в `CMakeLists.txt` нет.
+
+Изменены только `src/georgiaplugin.cpp` и `CMakeLists.txt`. Локальная сборка не запускалась
+(правило 2), на компьютер человека ничего не устанавливалось (правило 1). Commit и Push — за
+человеком (сообщение: «Phase 2c: rounded window corners»).
+
+Ожидаемое поведение: на Windows 11 углы скруглённые (радиус задаёт система, ~8 px); на Windows 10
+вызов DWM ничего не делает и углы остаются квадратными — это нормально. Если после сборки углы
+остались квадратными, нужен скриншот: возможно, этот тип безрамочного окна игнорирует системный
+параметр.
+
 ### ПРАВКА ПОСЛЕ ПЕРВОГО ЗАПУСКА: Linux-задача отключена
 В том же запуске задача **`linux-x64` упала** (шаг «Set up build environment and fooyin SDK»),
 из-за чего весь запуск помечен `failure`, хотя `windows-x64` был зелёный. Причина:
@@ -176,6 +204,10 @@ fooyin-georgia-main/.github/scripts/setup-build.sh`** и убедиться, ч�
 - Правки фазы 2б **нигде не собирались и не проверялись**: ни локально (запрещено, правило 2),
   ни на GitHub (человек ещё не сделал Commit и Push). Все четыре замены применены, но
   компилируются ли они — «не проверено».
+- Правки фазы 2в (скругление углов) тоже **не собирались и не проверялись** по той же причине.
+  Отдельно не проверено: найдётся ли `dwmapi` в Windows SDK на раннере, и применится ли
+  `DWMWA_WINDOW_CORNER_PREFERENCE` к этому безрамочному окну (проверяется только скриншотом
+  человека на Windows 11).
 - Точная patch-версия `sdk-manifest.json` теперь известна из `build-info.json` (6.12.0).
 - Локальная сборка не запускалась и запрещена (правило 2). На компьютер человека ничего
   не устанавливалось и не скачивалось (правило 1).
@@ -198,7 +230,11 @@ fooyin-georgia-main/.github/scripts/setup-build.sh`** и убедиться, ч�
 `create_fooyin_plugin` → `build/fyplugin_georgia.dll`; `package_plugin` → `build/fooyin-georgia-windows-x64.fyplugin`; Qt6Qml.dll едет в архив через `RUNTIME_FILES`. Размеры — `m_theme->scale()` (дробные) и `scaleI()` (целые).
 
 **src/ — по строке на файл** (`.h` лежит рядом с `.cpp`):
-- `georgiaplugin.cpp/.h` — вход плагина; **`registerLayout` — в конце `registerWidget` (129)**, JSON `SplitterVertical[GeorgiaTopMenu, GeorgiaMain, GeorgiaLowerBar]`; там же чистит старый `Georgia.fyl`.
+- `georgiaplugin.cpp/.h` — вход плагина; **`registerLayout` — в конце `registerWidget` (129)**,
+  JSON `SplitterVertical[GeorgiaTopMenu, GeorgiaMain, GeorgiaLowerBar]`; там же чистит старый `Georgia.fyl`.
+  **После фазы 2в:** в `namespace {}` перед `splitterState` лежит `RoundedCornersFilter` (только под
+  `Q_OS_WIN`), он ставится фильтром событий на главное окно рядом с `FramelessWindowHint`; в
+  `CMakeLists.txt` цель `georgia` линкуется с `dwmapi`. Строки ниже сдвинулись примерно на +33.
 - `georgiatheme.cpp/.h` — состояние темы. **Настройки, меняющие панели:** `m_sidePanel` (по умолчанию `Playlist`), `m_detailsShown`, `m_lyricsShown`, `libraryFullLayout`; плюс `themeKey`, `spinDiscArt`. **Сигнал `panelChanged()`** эмитится из `toggleSidePanel`, `setDetailsShown`, `setLyricsShown`, `setLyricsFullLayout`, `setLibraryFullLayout` (142–223); ещё `paletteChanged`, `coverChanged`, `trackChanged`. Методы: `handleTrackChanged`, `requestCover`, `applyCover`, `cycleAlbumArt`, `recomputeColours`, `loadFonts`. Здесь же `enum class SidePanel {Playlist, Library, Biography}`.
 - `topmenuwidget.cpp/.h` — верхнее меню. **`m_buttons` строится в конструкторе (94–104):** `Menu`, пункты `MenuButtons`, `Options`, панельные `Details/Library/Biography/Lyrics/Rating`, `Minimize/Maximize/Close`. Размеры — `layout()` (~433), отрисовка — `paintEvent` (463). **Клик меняет панель в `openMenu(index)`** (индекс по `m_buttons[i].rect.contains(pos)`, ~552, вызов из `mouseReleaseEvent`): `Details` → `setDetailsShown(!detailsShown())`, `Library`/`Biography` → `toggleSidePanel(SidePanel::…)`, `Lyrics` → `setLyricsShown(…)`, `Rating` → меню, `Menu`/`Options` → `setExpanded`/QMenu, системные → `triggerCaption`.
 - `mainpanelwidget.cpp/.h` — центр. **`updatePanels()` (134):** читает `lyricsShown()`, `sidePanel()`, `detailsShown()`, `libraryFullLayout()`; `fullLibrary = showLibrary && libraryFullLayout()` (155); обложка скрыта при `details || fullLibrary` (157); библиотека — весь `rect()` в полном режиме, иначе правая половина (159–160); в конце `placeLyrics()` и `FadeOverlay`. Подписан на `panelChanged` (85). **`resizeEvent` (281)** — раскладка обложка/плейлист: `half = width()/2`, обложка `0,0,half,height`, плейлист и биография `half,0,width-half,height`, детали и проводник — весь `rect()`, библиотека — правая половина либо весь `rect()` при `libraryFullLayout()`.
