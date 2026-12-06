@@ -34,7 +34,8 @@ Plugin IID: `org.fooyin.fooyin.plugin/2`. Из `dist/build-info.json` и **со�
 ## Фазы
 - [x] 0 Разведка
 - [x] 1 Сборка под Windows (задача `windows-x64` **зелёная**, артефакты получены)
-- [ ] 2 Установка и проверка у человека
+- [x] 2 Установка и проверка у человека (человек подтвердил: тема работает)
+- [ ] 2б Правки после проверки (PATCH_2b.md) — все 4 замены применены, сборка не запускалась
 - [ ] 3 Флаг компактного режима + верхняя панель
 - [ ] 4 Страница Player
 - [ ] 5 Страница Library
@@ -128,8 +129,31 @@ Windows его **не содержит**:
 Linux-задача больше не запускается (`total_count: 1` в списке задач). Незакоммиченным на момент
 проверки оставался только `STATUS.md`.
 
-**Дальше — фаза 2.** Нужно, чтобы человек установил `.fyplugin` и подтвердил, что тема работает.
-Статус «сборка зелёная» достигнут; «работает у человека» — ещё нет.
+**Фаза 2 закрыта человеком:** плагин установлен, тема работает. Этап А завершён.
+
+### Фаза 2б: четыре правки из PATCH_2b.md применены (локально не собрано)
+Применены все четыре замены дословно, без отклонений; фрагменты «Было» нашлись в файлах
+один в один (отличий не было даже в пробелах).
+
+1. `src/lowerbarwidget.cpp`, `LowerBarWidget::drawButton`, лямбда `drawLayer`: значок больше
+   не рисуется через `Qt::AlignCenter` по прямоугольнику кнопки, а центрируется по своему
+   ink-box (`QFontMetricsF::tightBoundingRect`) на центре окружности `circle`; для `SymPlay`
+   добавлен сдвиг вправо `ink.width() * 0.08`.
+2. `src/artworkwidget.h/.cpp`: play/pause теперь по **одиночному** клику по обложке.
+   Добавлены `mousePressEvent`/`mouseReleaseEvent` и поле `bool m_pressOnArt{false}`;
+   `mouseDoubleClickEvent` вызывает `mousePressEvent(event)`, чтобы второй клик
+   быстрого двойного не терялся. `wheelEvent` и остальные обработчики не тронуты.
+3. `src/lowerbarwidget.cpp`, `paintEvent`, блок `// * setLowerBarTextMetrics * //`:
+   `const bool oneLine = false; const bool twoLines = true;` — артист и название
+   всегда в две строки. Строку `titleW` удалили (по патчу), `artistW`, `artistH`,
+   `trackNumW` не тронуты и используются ниже.
+4. `src/lowerbarwidget.cpp`: номер трека убран — `tracknum` всегда пустой,
+   `noTrackNumber = true`, `trackNumDisplay` пустой; функция `trackNumber` помечена
+   `[[maybe_unused]]` и оставлена в файле.
+
+Изменены только `src/lowerbarwidget.cpp`, `src/artworkwidget.cpp`, `src/artworkwidget.h`.
+Локальная сборка не запускалась (правило 2). Commit и Push — за человеком
+(сообщение: «Phase 2b: UI fixes»).
 
 ### ПРАВКА ПОСЛЕ ПЕРВОГО ЗАПУСКА: Linux-задача отключена
 В том же запуске задача **`linux-x64` упала** (шаг «Set up build environment and fooyin SDK»),
@@ -148,9 +172,10 @@ fooyin-georgia-main/.github/scripts/setup-build.sh`** и убедиться, ч�
 `100755` уже после коммита, иначе она снова упадёт с `Permission denied`.
 
 ### Что НЕ проверено
-- Работает ли плагин в самом fooyin — это фаза 2, нужен человек. Пока проверено только то, что
-  DLL собирается и `Qt6Qml.dll` лежит внутри `.fyplugin`; что fooyin её действительно загрузит,
-  не проверено ничем.
+- Фаза 2 закрыта: человек подтвердил, что плагин грузится и тема работает.
+- Правки фазы 2б **нигде не собирались и не проверялись**: ни локально (запрещено, правило 2),
+  ни на GitHub (человек ещё не сделал Commit и Push). Все четыре замены применены, но
+  компилируются ли они — «не проверено».
 - Точная patch-версия `sdk-manifest.json` теперь известна из `build-info.json` (6.12.0).
 - Локальная сборка не запускалась и запрещена (правило 2). На компьютер человека ничего
   не устанавливалось и не скачивалось (правило 1).
@@ -177,7 +202,7 @@ fooyin-georgia-main/.github/scripts/setup-build.sh`** и убедиться, ч�
 - `georgiatheme.cpp/.h` — состояние темы. **Настройки, меняющие панели:** `m_sidePanel` (по умолчанию `Playlist`), `m_detailsShown`, `m_lyricsShown`, `libraryFullLayout`; плюс `themeKey`, `spinDiscArt`. **Сигнал `panelChanged()`** эмитится из `toggleSidePanel`, `setDetailsShown`, `setLyricsShown`, `setLyricsFullLayout`, `setLibraryFullLayout` (142–223); ещё `paletteChanged`, `coverChanged`, `trackChanged`. Методы: `handleTrackChanged`, `requestCover`, `applyCover`, `cycleAlbumArt`, `recomputeColours`, `loadFonts`. Здесь же `enum class SidePanel {Playlist, Library, Biography}`.
 - `topmenuwidget.cpp/.h` — верхнее меню. **`m_buttons` строится в конструкторе (94–104):** `Menu`, пункты `MenuButtons`, `Options`, панельные `Details/Library/Biography/Lyrics/Rating`, `Minimize/Maximize/Close`. Размеры — `layout()` (~433), отрисовка — `paintEvent` (463). **Клик меняет панель в `openMenu(index)`** (индекс по `m_buttons[i].rect.contains(pos)`, ~552, вызов из `mouseReleaseEvent`): `Details` → `setDetailsShown(!detailsShown())`, `Library`/`Biography` → `toggleSidePanel(SidePanel::…)`, `Lyrics` → `setLyricsShown(…)`, `Rating` → меню, `Menu`/`Options` → `setExpanded`/QMenu, системные → `triggerCaption`.
 - `mainpanelwidget.cpp/.h` — центр. **`updatePanels()` (134):** читает `lyricsShown()`, `sidePanel()`, `detailsShown()`, `libraryFullLayout()`; `fullLibrary = showLibrary && libraryFullLayout()` (155); обложка скрыта при `details || fullLibrary` (157); библиотека — весь `rect()` в полном режиме, иначе правая половина (159–160); в конце `placeLyrics()` и `FadeOverlay`. Подписан на `panelChanged` (85). **`resizeEvent` (281)** — раскладка обложка/плейлист: `half = width()/2`, обложка `0,0,half,height`, плейлист и биография `half,0,width-half,height`, детали и проводник — весь `rect()`, библиотека — правая половина либо весь `rect()` при `libraryFullLayout()`.
-- `lowerbarwidget.cpp/.h` — нижняя панель, всё вручную. **Метрики:** `struct Metrics` (в `.h`) заполняется в **`metrics()` (194)**: `seekbarX/W/H/Y`, `btnSize`, `btnSpacing`, `btnY`, `volumeBar`, `edgeMargin`, `textMargin`; высота — `updateFixedHeight()` (189), `setFixedHeight(scaleI(120))`. **Кнопки:** `layoutButtons()` (223); в `paintEvent` (242) вызовы `drawButton(...)` (420–425), сама отрисовка — `drawButton` (453). Текст и seekbar — `paintEvent` (~321, ~395); перемотка — `m_seeking`, `inSeekbar`.
+- `lowerbarwidget.cpp/.h` — нижняя панель, всё вручную. **Метрики:** `struct Metrics` (в `.h`) заполняется в **`metrics()` (194)**: `seekbarX/W/H/Y`, `btnSize`, `btnSpacing`, `btnY`, `volumeBar`, `edgeMargin`, `textMargin`; высота — `updateFixedHeight()` (189), `setFixedHeight(scaleI(120))`. **Кнопки:** `layoutButtons()` (223); в `paintEvent` (242) вызовы `drawButton(...)` (420–425), сама отрисовка — `drawButton` (453). Текст и seekbar — `paintEvent` (~321, ~395); перемотка — `m_seeking`, `inSeekbar`. **После фазы 2б:** значок центрируется в `drawButton`/`drawLayer` по `tightBoundingRect`; номер трека не выводится (`trackNumber` помечена `[[maybe_unused]]`); `oneLine = false`, `twoLines = true`. Номера строк ниже — до правок.
 - `lyricswidget.cpp/.h` — текст песни. **Размытие обложки — `updateBlurredCover()` (476)**, подключено к `m_theme->coverChanged` (84): обложка → 24×24, затем 12×12 → 48×48 (`SmoothTransformation`), растягивается и затемняется; результат — `m_blurred` (`QPixmap`), рисуется в `paintEvent` (~781).
 - `artworkwidget.cpp/.h` — обложка: `updateScaled()` (95), `paintEvent` (157), `resizeEvent` (66), `wheelEvent` (73), `mouseDoubleClickEvent` (83, `cycleAlbumArt`).
 - `colorengine.cpp/.h` — `Palette`, `ColorEngine`: `QJSEngine` выполняет `:/georgia/georgia-colors.js`, `compute(...)` (97) зовёт `georgiaComputeColors`. **Отсюда зависимость от Qt6Qml.dll.**

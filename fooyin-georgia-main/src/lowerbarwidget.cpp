@@ -93,7 +93,7 @@ QString trackTitle(const Fooyin::Track& t)
 }
 
 // grTF.tracknum: [%tracknumber%.]
-QString trackNumber(const Fooyin::Track& t)
+[[maybe_unused]] QString trackNumber(const Fooyin::Track& t)
 {
     QString n = t.trackNumber();
     if(bool ok{false}; n.toInt(&ok) >= 0 && ok && n.size() < 2) {
@@ -280,7 +280,7 @@ void LowerBarWidget::paintEvent(QPaintEvent* /*event*/)
 
     const QString artist   = playing ? trackArtist(track) : QString{};
     const QString title    = playing ? trackTitle(track) : QString{};
-    const QString tracknum = playing ? trackNumber(track) : QString{};
+    const QString tracknum = QString{}; // the track number is not shown in the lower bar
     const QString disc     = playing ? trackDisc(track) : QString{};
     const uint64_t length  = track.duration();
     const QString lengthStr = playing ? formatTime(length) : QString{};
@@ -295,9 +295,8 @@ void LowerBarWidget::paintEvent(QPaintEvent* /*event*/)
 
     // * setLowerBarTextMetrics * //
     const bool hasLength     = playing && length > 0;
-    const bool noTrackNumber = hasLength && tracknum.isEmpty();
-    const QString trackNumDisplay
-        = playing && (!hasLength && tracknum.isEmpty()) ? u" – "_s : u" "_s + tracknum;
+    const bool noTrackNumber = true;
+    const QString trackNumDisplay;
     // artist country flags (showLowerBarArtistFlags): %artistcountry%, up to 6
     std::vector<QImage> flags;
     if(playing) {
@@ -311,11 +310,9 @@ void LowerBarWidget::paintEvent(QPaintEvent* /*event*/)
     const double artistW  = flagW + artistFm.horizontalAdvance(u"   "_s + artist) + 2 * gdipPad(artistFont);
     const double artistH  = artistFm.height();
     const double trackNumW = titleFm.horizontalAdvance(trackNumDisplay);
-    const double titleW   = trackNumW + titleFm.horizontalAdvance(title.isEmpty() ? u"Ag"_s : title)
-                        + 2 * gdipPad(titleFont);
     const double titleH   = titleFm.height();
-    const bool oneLine    = artistW + titleW < availableW;
-    const bool twoLines   = !oneLine;
+    const bool oneLine    = false; // always two lines: artist above, title below
+    const bool twoLines   = true;
 
     const double textStartY = std::round((m.lowerBarHeight - (titleH + m.textMargin)) / 2);
     const double artistX    = m.seekbarX + flagW;
@@ -476,7 +473,13 @@ void LowerBarWidget::drawButton(QPainter& p, int index, const QString& icon)
         p.drawEllipse(circle);
         p.setFont(font);
         p.setPen(iconColour);
-        p.drawText(QRectF{icon == SymPause ? -0.5 : 0.0, 0, w, h}, Qt::AlignCenter, icon);
+        // Centre the glyph's ink box on the circle: AlignCenter uses the font metrics, which are
+        // off for this icon font. Triangles (play) are nudged right for optical balance.
+        const QRectF ink = QFontMetricsF{font}.tightBoundingRect(icon);
+        const double nudge = icon == SymPlay ? ink.width() * 0.08 : 0.0;
+        const QPointF origin{circle.center().x() - ink.width() / 2 - ink.left() + nudge,
+                             circle.center().y() - ink.height() / 2 - ink.top()};
+        p.drawText(origin, icon);
         p.restore();
     };
 

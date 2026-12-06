@@ -80,14 +80,31 @@ void ArtworkWidget::wheelEvent(QWheelEvent* event)
     FyWidget::wheelEvent(event);
 }
 
-void ArtworkWidget::mouseDoubleClickEvent(QMouseEvent* event)
+void ArtworkWidget::mousePressEvent(QMouseEvent* event)
 {
-    // Georgia: double click on album art toggles play/pause
-    if(event->button() == Qt::LeftButton && m_artRect.contains(event->position().toPoint())) {
+    m_pressOnArt = event->button() == Qt::LeftButton && m_artRect.contains(event->position().toPoint());
+    if(!m_pressOnArt) {
+        FyWidget::mousePressEvent(event);
+    }
+}
+
+void ArtworkWidget::mouseReleaseEvent(QMouseEvent* event)
+{
+    // A single click on the album art toggles play/pause
+    if(m_pressOnArt && event->button() == Qt::LeftButton && m_artRect.contains(event->position().toPoint())) {
+        m_pressOnArt = false;
         m_theme->player()->playPause();
         return;
     }
-    FyWidget::mouseDoubleClickEvent(event);
+    m_pressOnArt = false;
+    FyWidget::mouseReleaseEvent(event);
+}
+
+void ArtworkWidget::mouseDoubleClickEvent(QMouseEvent* event)
+{
+    // The second click of a quick double click arrives as a double-click event: handle it as a
+    // normal press, so that every click toggles play/pause on release.
+    mousePressEvent(event);
 }
 
 // MainUI.setAlbumArtScaleFactor / setAlbumArtSize / setAlbumArtPosition for the Default layout

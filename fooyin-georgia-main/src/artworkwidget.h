@@ -28,6 +28,8 @@ public:
 protected:
     void paintEvent(QPaintEvent* event) override;
     void resizeEvent(QResizeEvent* event) override;
+    void mousePressEvent(QMouseEvent* event) override;
+    void mouseReleaseEvent(QMouseEvent* event) override;
     void mouseDoubleClickEvent(QMouseEvent* event) override;
     void wheelEvent(QWheelEvent* event) override;
 
@@ -37,5 +39,6 @@ private:
     GeorgiaTheme* m_theme;
     QRect m_artRect;
     QPixmap m_scaled;
+    bool m_pressOnArt{false};
 };
 } // namespace Fooyin::Georgia
