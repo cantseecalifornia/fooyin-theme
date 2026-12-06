@@ -16,6 +16,8 @@ create_fooyin_plugin(
         resources/georgia.qrc
         src/artworkwidget.cpp
         src/artworkwidget.h
+        src/backdropwidget.cpp
+        src/backdropwidget.h
         src/biographywidget.cpp
         src/biographywidget.h
         src/colorengine.cpp

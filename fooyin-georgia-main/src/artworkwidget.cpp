@@ -1,5 +1,6 @@
 #include "artworkwidget.h"
 
+#include "backdropwidget.h"
 #include "georgiatheme.h"
 
 #include <core/player/playercontroller.h>
@@ -11,7 +12,16 @@
 #include <QPainter>
 #include <QPainterPath>
 
+#include <algorithm>
+#include <cmath>
+
 using namespace Qt::StringLiterals;
+
+namespace {
+// Compact layout: the cover nearly fills the window, with a small margin and rounded corners.
+constexpr double CompactMargin = 20;
+constexpr double CompactRadius = 12;
+} // namespace
 
 namespace Fooyin::Georgia {
 ArtworkWidget::ArtworkWidget(GeorgiaTheme* theme, QWidget* parent)
@@ -27,6 +37,13 @@ ArtworkWidget::ArtworkWidget(GeorgiaTheme* theme, QWidget* parent)
     });
     QObject::connect(m_theme, &GeorgiaTheme::paletteChanged, this, qOverload<>(&QWidget::update));
     QObject::connect(m_theme->player(), &PlayerController::playStateChanged, this, qOverload<>(&QWidget::update));
+    // the backdrop crossfades on a track change
+    QObject::connect(m_theme->backdrop(), &Backdrop::changed, this, qOverload<>(&QWidget::update));
+    // the cover geometry depends on the layout: recompute it when compact mode is toggled
+    QObject::connect(m_theme, &GeorgiaTheme::compactModeChanged, this, [this]() {
+        updateScaled();
+        update();
+    });
 
 #ifdef GEORGIA_DEV_HOOKS // headless test hooks (cmake -DGEORGIA_DEV_HOOKS=ON)
     // Development aid: GEORGIA_SNAPSHOT=/path/file.png periodically renders the whole window to a file
@@ -109,12 +126,36 @@ void ArtworkWidget::mouseDoubleClickEvent(QMouseEvent* event)
 
 // MainUI.setAlbumArtScaleFactor / setAlbumArtSize / setAlbumArtPosition for the Default layout
 // with the playlist shown: the album art panel is the left half of the window.
+bool ArtworkWidget::compact() const
+{
+    return m_theme->compactMode();
+}
+
 void ArtworkWidget::updateScaled()
 {
     const QPixmap& cover = m_theme->cover();
     m_scaled  = {};
     m_artRect = {};
     if(cover.isNull() || width() <= 0 || height() <= 0) {
+        return;
+    }
+
+    // Compact layout: the cover fills the panel (the whole window) with a margin around it.
+    if(compact()) {
+        const int margin = m_theme->scaleI(CompactMargin);
+        const int maxW   = std::max(1, width() - margin * 2);
+        const int maxH   = std::max(1, height() - margin * 2);
+        const double imgW = cover.width() / cover.devicePixelRatio();
+        const double imgH = cover.height() / cover.devicePixelRatio();
+
+        // Contain, so the whole cover stays visible; it never overflows the margin.
+        const double scaleFactor = std::min(maxW / imgW, maxH / imgH);
+        const int w = std::max(1, static_cast<int>(std::floor(imgW * scaleFactor)));
+        const int h = std::max(1, static_cast<int>(std::floor(imgH * scaleFactor)));
+
+        m_artRect = QRect{(width() - w) / 2, (height() - h) / 2, w, h};
+        m_scaled  = cover.scaled(QSize{w, h} * devicePixelRatioF(), Qt::IgnoreAspectRatio, Qt::SmoothTransformation);
+        m_scaled.setDevicePixelRatio(devicePixelRatioF());
         return;
     }
 
@@ -176,34 +217,55 @@ void ArtworkWidget::paintEvent(QPaintEvent* /*event*/)
     QPainter p{this};
     const Palette& pal  = m_theme->palette();
     const bool playing  = m_theme->isPlaying();
+    const bool isCompact = compact();
     const QColor mainBg = pal.g(u"bg"_s);
     const QColor plBg   = pal.p(u"bg"_s);
 
     // * MAIN BACKGROUND * //
-    p.fillRect(rect(), mainBg);
+    if(isCompact) {
+        // The blurred cover covers the whole window; this panel paints its band of it.
+        m_theme->backdrop()->paint(p, this);
+    }
+    else {
+        p.fillRect(rect(), mainBg);
+    }
 
     if(!playing) {
         // nothing but the background and the panel shadow while stopped
     }
     else if(!m_scaled.isNull()) {
-        // * ALBUM ART BACKGROUND (albumArtBg 'left') * //
-        p.fillRect(QRect{0, 0, m_artRect.x(), height()}, plBg);
-        p.drawPixmap(m_artRect.topLeft(), m_scaled);
+        if(isCompact) {
+            // * COMPACT ALBUM ART: rounded corners, no panel colour beside it * //
+            p.setRenderHint(QPainter::Antialiasing);
+            const double radius = m_theme->scale(CompactRadius);
+            QPainterPath clip;
+            clip.addRoundedRect(QRectF{m_artRect}, radius, radius);
+            p.save();
+            p.setClipPath(clip);
+            p.drawPixmap(m_artRect.topLeft(), m_scaled);
+            p.restore();
+        }
+        else {
+            // * ALBUM ART BACKGROUND (albumArtBg 'left') * //
+            p.fillRect(QRect{0, 0, m_artRect.x(), height()}, plBg);
+            p.drawPixmap(m_artRect.topLeft(), m_scaled);
+        }
 
         // * ALBUM ART SHADOWS * //
+        // In the compact layout the cover floats on the backdrop: no edge shadows.
         const QColor shadow  = pal.g(u"shadow"_s, QColor{0, 0, 0, 40});
         const int shadowW    = m_artRect.right() + 1;
         const int bottomH    = m_theme->scaleI(5);
         const int topH       = m_theme->resolution() == GeorgiaTheme::Res::UHD ? 10 : 6;
         auto transparent     = shadow;
         transparent.setAlpha(0);
-        if(m_artRect.top() >= topH) {
+        if(!isCompact && m_artRect.top() >= topH) {
             QLinearGradient top{0, static_cast<double>(m_artRect.top() - topH), 0, static_cast<double>(m_artRect.top())};
             top.setColorAt(0, transparent);
             top.setColorAt(1, shadow);
             p.fillRect(QRect{0, m_artRect.top() - topH, shadowW, topH}, top);
         }
-        if(m_artRect.bottom() + bottomH < height()) {
+        if(!isCompact && m_artRect.bottom() + bottomH < height()) {
             const int by = m_artRect.bottom();
             QLinearGradient bottom{0, static_cast<double>(by), 0, static_cast<double>(by + bottomH)};
             bottom.setColorAt(0, shadow);
@@ -213,7 +275,9 @@ void ArtworkWidget::paintEvent(QPaintEvent* /*event*/)
     }
     else {
         // * NO ALBUM ART STUB * //
-        p.fillRect(rect(), plBg);
+        if(!isCompact) {
+            p.fillRect(rect(), plBg);
+        }
         const QFont stubFont = m_theme->symbols(160);
         p.setFont(stubFont);
         p.setPen(pal.g(u"noAlbumArtStub"_s, QColor{120, 120, 120}));
@@ -225,7 +289,8 @@ void ArtworkWidget::paintEvent(QPaintEvent* /*event*/)
     }
 
     // * PANEL MIDDLE SHADOW (left of the playlist panel) * //
-    {
+    // No playlist in the compact layout, so there is no boundary to shade.
+    if(!isCompact) {
         const QColor middle = pal.g(u"middleShadow"_s, QColor{0, 0, 0, 40});
         auto transparent    = middle;
         transparent.setAlpha(0);

@@ -1,5 +1,7 @@
 #include "georgiatheme.h"
 
+#include "backdropwidget.h"
+
 #include <core/player/playercontroller.h>
 #include <core/playlist/playlisthandler.h>
 #include <utils/settings/settingsmanager.h>
@@ -39,6 +41,10 @@ GeorgiaTheme::GeorgiaTheme(PlayerController* playerController, CoverRepository* 
     m_coverProvider->setUsePlaceholder(false);
     loadFonts();
 
+    // The backdrop owns the blur cache; every compact-layout panel paints its band of it.
+    // No QObject parent: the unique_ptr owns it (a parent would delete it twice).
+    m_backdrop = std::make_unique<Backdrop>(this);
+
     if(!m_engine->isValid()) {
         qCWarning(GEORGIA) << "Colour engine unavailable:" << m_engine->errorString();
     }
@@ -55,6 +61,8 @@ GeorgiaTheme::GeorgiaTheme(PlayerController* playerController, CoverRepository* 
             requestCover(m_track);
         }
     });
+    // Blur the new cover once, then only re-stretch the cache on resize.
+    QObject::connect(this, &GeorgiaTheme::coverChanged, this, [this]() { m_backdrop->refresh(); });
 
     m_playing = m_player->playState() != Player::PlayState::Stopped;
     recomputeColours();
@@ -128,6 +136,29 @@ void GeorgiaTheme::setSpinDiscArt(bool spin)
         m_settings->fileSet(u"Georgia/SpinDiscArt"_s, spin);
         emit spinDiscArtChanged();
     }
+}
+
+bool GeorgiaTheme::compactMode() const
+{
+    // On by default: this is the look the theme is being built for.
+    return m_settings->fileValue(u"Georgia/CompactMode"_s, true).toBool();
+}
+
+void GeorgiaTheme::setCompactMode(bool compact)
+{
+    if(compactMode() != compact) {
+        m_settings->fileSet(u"Georgia/CompactMode"_s, compact);
+        if(compact) {
+            m_backdrop->refresh();
+        }
+        emit compactModeChanged();
+        emit panelChanged();
+    }
+}
+
+Backdrop* GeorgiaTheme::backdrop() const
+{
+    return m_backdrop.get();
 }
 
 bool GeorgiaTheme::lyricsShown() const

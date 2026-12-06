@@ -20,6 +20,8 @@ class SettingsManager;
 } // namespace Fooyin
 
 namespace Fooyin::Georgia {
+class Backdrop;
+
 /*!
  * Shared state for all Georgia widgets: the current track, its album art and the
  * colour palette produced by Georgia-ReBORN's colour engine.
@@ -88,6 +90,13 @@ public:
     [[nodiscard]] bool spinDiscArt() const;
     void setSpinDiscArt(bool spin);
 
+    // * Compact layout (Georgia/CompactMode, on by default) * //
+    //! narrow window: one big rounded cover filling the window, playlist hidden, column lower bar
+    [[nodiscard]] bool compactMode() const;
+    void setCompactMode(bool compact);
+    //! the blurred cover behind every panel of the compact layout (null when compact mode is off)
+    [[nodiscard]] Backdrop* backdrop() const;
+
     // grSet.lyricsLayout: true = 'full' (own panel), false = 'normal' (over the album art)
     [[nodiscard]] bool lyricsFullLayout() const;
     void setLyricsFullLayout(bool full);
@@ -123,6 +132,8 @@ Q_SIGNALS:
     void explorerAlbumRequested(const Fooyin::Track& track);
     void explorerNowPlayingRequested(bool album);
     void spinDiscArtChanged();
+    //! compact mode was turned on or off: the layout must be rebuilt
+    void compactModeChanged();
 
 private:
     void loadFonts();
@@ -151,5 +162,6 @@ private:
     bool m_detailsShown{false};
     SidePanel m_sidePanel{SidePanel::Playlist};
     bool m_lyricsShown{false};
+    std::unique_ptr<Backdrop> m_backdrop;
 };
 } // namespace Fooyin::Georgia

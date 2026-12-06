@@ -40,5 +40,7 @@ private:
     QRect m_artRect;
     QPixmap m_scaled;
     bool m_pressOnArt{false};
+    //! compact layout: the cover fills the panel with a margin and rounded corners
+    [[nodiscard]] bool compact() const;
 };
 } // namespace Fooyin::Georgia

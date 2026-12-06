@@ -1,5 +1,6 @@
 #include "topmenuwidget.h"
 
+#include "backdropwidget.h"
 #include "georgiatheme.h"
 
 #include <core/library/musiclibrary.h>
@@ -104,6 +105,8 @@ TopMenuWidget::TopMenuWidget(GeorgiaTheme* theme, ActionManager* actionManager, 
     }
 
     QObject::connect(m_theme, &GeorgiaTheme::paletteChanged, this, qOverload<>(&QWidget::update));
+    // the backdrop crossfades on a track change
+    QObject::connect(m_theme->backdrop(), &Backdrop::changed, this, qOverload<>(&QWidget::update));
 
     m_expandAnim = new QVariantAnimation(this);
     m_expandAnim->setDuration(250);
@@ -469,7 +472,14 @@ void TopMenuWidget::paintEvent(QPaintEvent* /*event*/)
     p.setRenderHint(QPainter::TextAntialiasing);
 
     const Palette& pal = m_theme->palette();
-    p.fillRect(rect(), pal.g(u"bg"_s));
+    const bool compact = m_theme->compactMode();
+    if(compact) {
+        // The blurred cover covers the whole window; this panel paints its band of it.
+        m_theme->backdrop()->paint(p, this);
+    }
+    else {
+        p.fillRect(rect(), pal.g(u"bg"_s));
+    }
 
     const QFont font    = menuFont();
     const QFont caption = captionFont();
@@ -478,7 +488,8 @@ void TopMenuWidget::paintEvent(QPaintEvent* /*event*/)
     const double half   = m_theme->scale(1);
 
     // * PANEL TOP SHADOW (drawPanelShadows: just above the panels) * //
-    {
+    // On the backdrop there is no panel boundary to shade.
+    if(!compact) {
         const QColor shadow = pal.g(u"shadow"_s, QColor{0, 0, 0, 40});
         QColor transparent  = shadow;
         transparent.setAlpha(0);
@@ -716,6 +727,14 @@ void TopMenuWidget::openMenu(int index)
                 brightnessMenu->addSeparator();
             }
         }
+        menu->addSeparator();
+
+        // Compact layout: the reference design. Turning it off restores Georgia's wide layout.
+        auto* compactMode = menu->addAction(tr("Compact mode (narrow window)"));
+        compactMode->setCheckable(true);
+        compactMode->setChecked(m_theme->compactMode());
+        QObject::connect(compactMode, &QAction::toggled, this,
+                         [this](bool checked) { m_theme->setCompactMode(checked); });
         menu->addSeparator();
 
         auto* hideTitle = menu->addAction(tr("Hide window title bar (after restart)"));

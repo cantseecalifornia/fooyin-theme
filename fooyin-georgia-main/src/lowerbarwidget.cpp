@@ -1,5 +1,6 @@
 #include "lowerbarwidget.h"
 
+#include "backdropwidget.h"
 #include "georgiatheme.h"
 
 #include <core/coresettings.h>
@@ -7,11 +8,16 @@
 #include <core/track.h>
 #include <utils/settings/settingsmanager.h>
 
+#include <QFontMetricsF>
 #include <QMouseEvent>
 #include <QPainter>
 #include <QPainterPath>
 #include <QTimer>
 #include <QTimerEvent>
+
+#include <algorithm>
+#include <array>
+#include <cmath>
 
 using namespace Qt::StringLiterals;
 
@@ -142,6 +148,13 @@ LowerBarWidget::LowerBarWidget(GeorgiaTheme* theme, QWidget* parent)
     });
     m_theme->settings()->subscribe<Settings::Core::OutputVolume>(this, [this]() { update(); });
 
+    // The compact bar is taller than the default one, and its backdrop changes with the cover.
+    QObject::connect(m_theme, &GeorgiaTheme::compactModeChanged, this, [this]() {
+        updateFixedHeight();
+        update();
+    });
+    QObject::connect(m_theme->backdrop(), &Backdrop::changed, this, qOverload<>(&QWidget::update));
+
     m_position = player->currentPosition();
 
     m_volumeAnim = new QVariantAnimation(this);
@@ -168,14 +181,25 @@ QString LowerBarWidget::layoutName() const
     return u"GeorgiaLowerBar"_s;
 }
 
+void LowerBarWidget::saveLayoutData(QJsonObject& layout)
+{
+    layout[QString::fromLatin1(CompactLayoutKey)] = CompactLayoutVersion;
+}
+
+void LowerBarWidget::loadLayoutData(const QJsonObject& layout)
+{
+    // Older saved layouts carry the default bar height; GeorgiaPlugin replaces those copies.
+    Q_UNUSED(layout)
+}
+
 QSize LowerBarWidget::sizeHint() const
 {
-    return {800, m_theme->scaleI(120)};
+    return {800, m_theme->scaleI(compact() ? CompactHeight : 120)};
 }
 
 QSize LowerBarWidget::minimumSizeHint() const
 {
-    return {300, m_theme->scaleI(120)};
+    return {300, m_theme->scaleI(compact() ? CompactHeight : 120)};
 }
 
 void LowerBarWidget::changeEvent(QEvent* event)
@@ -188,14 +212,59 @@ void LowerBarWidget::changeEvent(QEvent* event)
 
 void LowerBarWidget::updateFixedHeight()
 {
-    setFixedHeight(m_theme->scaleI(120));
+    setFixedHeight(m_theme->scaleI(compact() ? CompactHeight : 120));
 }
 
+// The compact lower bar is a column: title, artist, seekbar, transport row.
 LowerBarWidget::Metrics LowerBarWidget::metrics() const
 {
     Metrics m;
     const double ww    = width();
     const double wh    = height();
+    m.compact          = compact();
+
+    if(m.compact) {
+        m.lowerBarHeight = wh;
+        m.edgeMargin     = m_theme->scale(CompactMargin);
+        m.textMargin     = m_theme->scale(10);
+        m.seekbarH       = m_theme->scale(4);
+        m.seekbarKnob    = m_theme->scale(7);
+        m.btnSize        = m_theme->scale(38);
+        m.btnSpacing     = m_theme->scale(18);
+
+        // The seekbar row carries the elapsed time on the left and the total on the right, so the
+        // bar itself is inset between them (as in the reference design). The inset uses the widest
+        // text this track can produce ("00:00", or "0:00:00" past an hour), so the bar never jitters
+        // while the seconds tick.
+        const QFont timeFont = m_theme->helvetica(u"65 Medium"_s, m_theme->hdQhd4k(12, 13, 13));
+        const QFontMetricsF timeFm{timeFont};
+        const bool playing     = m_theme->isPlaying();
+        const uint64_t length  = m_theme->track().duration();
+        const bool hasHours    = length >= 3600000;
+        const double sampleW   = timeFm.horizontalAdvance(hasHours ? u"0:00:00"_s : u"00:00"_s);
+        const double leftW     = playing ? sampleW : 0.0;
+        const double rightW    = (playing && length > 0) ? sampleW : 0.0;
+        const double gap       = m_theme->scale(10);
+        m.seekbarX = m.edgeMargin + leftW + gap;
+        m.seekbarW = std::max(0.0, ww - m.edgeMargin * 2 - leftW - rightW - gap * 2);
+        // Leave room below the bar for the handle.
+        m.seekbarY = std::round(wh - m.edgeMargin - (m.seekbarKnob / 2 + m.seekbarH / 2));
+
+        m.btnY    = std::round(m.seekbarY - m_theme->scale(CompactButtonGap) - m.btnSize);
+        m.titleY  = m_theme->scale(CompactTitleTop);
+
+        // The volume slider slides out to the right of the volume button (last in the row),
+        // clamped so it can never run off a narrow window.
+        const int shown    = static_cast<int>(CompactButtons.size());
+        const double total = m.btnSize * shown + m.btnSpacing * (shown - 1);
+        const double rowX  = (ww - total) * 0.5;
+        const double volX  = rowX + (m.btnSize + m.btnSpacing) * (shown - 1) + m.btnSize + m_theme->scale(10);
+        const double volH  = m_theme->scale(12);
+        const double volW  = std::clamp(ww - volX - m.edgeMargin, 0.0, m_theme->scale(100));
+        m.volumeBar = {volX, m.btnY + (m.btnSize - volH) / 2, volW, volH};
+        return m;
+    }
+
     m.edgeMargin       = m_theme->scale(40);
     m.lowerBarHeight   = wh;
     m.textMargin       = m_theme->scale(15);
@@ -222,7 +291,22 @@ LowerBarWidget::Metrics LowerBarWidget::metrics() const
 
 void LowerBarWidget::layoutButtons()
 {
-    const Metrics m       = metrics();
+    const Metrics m = metrics();
+    // Compact: only the transport row is shown, centred, with the play button in the middle.
+    if(m.compact) {
+        for(auto& btn : m_buttons) {
+            btn.rect = {};
+        }
+        const int shown    = static_cast<int>(CompactButtons.size());
+        const double total = m.btnSize * shown + m.btnSpacing * (shown - 1);
+        double x           = (width() - total) * 0.5;
+        for(const Btn btn : CompactButtons) {
+            m_buttons[btn].rect = {x, m.btnY, m.btnSize, m.btnSize};
+            x += m.btnSize + m.btnSpacing;
+        }
+        return;
+    }
+
     const double total    = m.btnSize * static_cast<int>(Btn::Count) + m.btnSpacing * (static_cast<int>(Btn::Count) - 1);
     const double x        = (width() - total) * 0.5;
     for(int i{0}; i < Btn::Count; ++i) {
@@ -251,6 +335,13 @@ void LowerBarWidget::paintEvent(QPaintEvent* /*event*/)
     const double ww    = width();
     const bool playing = m_theme->isPlaying();
     const Track& track = m_theme->track();
+
+    if(m.compact) {
+        // The blurred cover covers the whole window; this panel paints its band of it.
+        m_theme->backdrop()->paint(p, this);
+        paintCompact(p, m);
+        return;
+    }
 
     p.fillRect(rect(), pal.g(u"bg"_s));
 
@@ -445,6 +536,207 @@ void LowerBarWidget::paintEvent(QPaintEvent* /*event*/)
     }
 }
 
+// The compact lower bar: title, artist, a thin seekbar with a round handle, and a centred
+// transport row whose play/pause button is the light-blue accent.
+void LowerBarWidget::paintCompact(QPainter& p, const Metrics& m)
+{
+    const Palette& pal = m_theme->palette();
+    const bool playing = m_theme->isPlaying();
+    const Track& track = m_theme->track();
+
+    // * Title and artist * //
+    const double titleSize  = m_theme->hdQhd4k(20, 22, 22);
+    const double artistSize = m_theme->hdQhd4k(14, 16, 16);
+    const QFont titleFont   = m_theme->helvetica(u"75 Bold"_s, titleSize);
+    const QFont artistFont  = m_theme->helvetica(u"45 Light"_s, artistSize);
+    const QFontMetricsF titleFm{titleFont};
+    const QFontMetricsF artistFm{artistFont};
+
+    const QString title  = playing ? trackTitle(track) : QString{};
+    const QString artist = playing ? trackArtist(track) : QString{};
+
+    const double textW = std::max(0.0, width() - m.edgeMargin * 2);
+    const double titleY  = m.titleY;
+    const double artistY = std::round(titleY + titleFm.height() + m_theme->scale(4));
+
+    const auto drawText = [&p](const QString& text, const QFont& font, const QColor& colour, const QRectF& box,
+                               Qt::Alignment align) {
+        if(text.isEmpty()) {
+            return;
+        }
+        p.setFont(font);
+        p.setPen(colour);
+        const QString str = QFontMetricsF{font}.elidedText(text, Qt::ElideRight, box.width());
+        p.drawText(box, static_cast<int>(align | Qt::AlignVCenter), str);
+    };
+
+    // White title and muted grey-blue artist, so both read on the darkened cover.
+    drawText(title, titleFont, QColor{245, 247, 250}, QRectF{m.edgeMargin, titleY, textW, titleFm.height()},
+             Qt::AlignLeft);
+    drawText(artist, artistFont, QColor{168, 180, 196}, QRectF{m.edgeMargin, artistY, textW, artistFm.height()},
+             Qt::AlignLeft);
+
+    // * Seekbar: a thin line with a round handle * //
+    const uint64_t length = track.duration();
+    const uint64_t pos    = m_seeking ? m_seekPreview : m_position;
+    const double ratio    = (playing && length > 0)
+                             ? std::clamp(static_cast<double>(pos) / static_cast<double>(length), 0.0, 1.0)
+                             : 0.0;
+    const double barY = std::round(m.seekbarY + m.seekbarKnob / 2 - m.seekbarH / 2);
+
+    p.setRenderHint(QPainter::Antialiasing);
+    const QRectF bar{m.seekbarX, barY, m.seekbarW, m.seekbarH};
+    p.setPen(Qt::NoPen);
+    p.setBrush(QColor{255, 255, 255, 60});
+    p.drawRoundedRect(bar, m.seekbarH / 2, m.seekbarH / 2);
+
+    const double fillW = std::floor(m.seekbarW * ratio);
+    if(fillW > 0) {
+        p.setBrush(QColor{255, 255, 255, 210});
+        p.drawRoundedRect(QRectF{m.seekbarX, barY, fillW, m.seekbarH}, m.seekbarH / 2, m.seekbarH / 2);
+    }
+    // The handle: an accent dot, larger while dragging.
+    const double knobR  = m.seekbarKnob / 2;
+    const double knobCx = m.seekbarX + fillW;
+    const double knobCy = barY + m.seekbarH / 2;
+    const QColor accent = pal.g(u"progressBarFill"_s, QColor{120, 190, 240});
+    p.setPen(Qt::NoPen);
+    p.setBrush(QColor{0, 0, 0, 90});
+    p.drawEllipse(QPointF{knobCx, knobCy}, knobR + 1, knobR + 1);
+    p.setBrush(m_seeking ? QColor{255, 255, 255} : accent);
+    p.drawEllipse(QPointF{knobCx, knobCy}, knobR, knobR);
+
+    // * Time row: elapsed on the left, total on the right, on the seekbar line * //
+    const double timeSize = m_theme->hdQhd4k(12, 13, 13);
+    const QFont timeFont  = m_theme->helvetica(u"65 Medium"_s, timeSize);
+    const QFontMetricsF timeFm{timeFont};
+    const QString elapsed = playing ? formatTimeFloor(m_seeking ? m_seekPreview : m_position) : QString{};
+    const QString total   = (playing && length > 0) ? formatTime(length) : QString{};
+    // Vertically centred on the seekbar line.
+    const double timeH = timeFm.height();
+    const double timeY = std::round(m.seekbarY + m.seekbarKnob / 2 - timeH / 2);
+    const double leftW = timeFm.horizontalAdvance(elapsed);
+    drawText(elapsed, timeFont, QColor{196, 205, 218}, QRectF{m.edgeMargin, timeY, leftW + 1, timeH}, Qt::AlignLeft);
+    const double rightW = timeFm.horizontalAdvance(total);
+    drawText(total, timeFont, QColor{196, 205, 218},
+             QRectF{width() - m.edgeMargin - rightW - 1, timeY, rightW + 1, timeH}, Qt::AlignRight);
+
+    // * Transport row * //
+    const auto state = m_theme->player()->playState();
+    const auto mode  = m_theme->player()->playMode();
+    QString orderIcon = SymPlaybackDefault;
+    if(mode & Playlist::ShuffleTracks || mode & Playlist::ShuffleAlbums || mode & Playlist::Random) {
+        orderIcon = SymShuffle;
+    }
+    else if(mode & Playlist::RepeatTrack) {
+        orderIcon = SymRepeatTrack;
+    }
+    else if(mode & Playlist::RepeatPlaylist || mode & Playlist::RepeatAlbum) {
+        orderIcon = SymRepeatPlaylist;
+    }
+
+    for(const Btn btn : CompactButtons) {
+        QString icon;
+        switch(btn) {
+            case Btn::Prev:
+                icon = SymPrev;
+                break;
+            case Btn::PlayPause:
+                icon = state == Player::PlayState::Playing ? SymPause : SymPlay;
+                break;
+            case Btn::Next:
+                icon = SymNext;
+                break;
+            case Btn::PlaybackOrder:
+                icon = orderIcon;
+                break;
+            case Btn::Volume:
+                icon = SymVolume;
+                break;
+            default:
+                break;
+        }
+        drawCompactButton(p, btn, icon);
+    }
+
+    // * Volume bar (revealed by the volume button, as in the default layout) * //
+    if(m_volumeReveal > 0) {
+        p.save();
+        p.setRenderHint(QPainter::Antialiasing, false);
+        const QRectF& v = m.volumeBar;
+        p.setClipRect(QRectF{v.x() - 6, 0, (v.width() + 12) * m_volumeReveal, static_cast<double>(height())});
+        p.setOpacity(m_volumeReveal);
+        const double volume = std::clamp(m_theme->settings()->value<Settings::Core::OutputVolume>(), 0.0, 1.0);
+        const double fillW2 = std::ceil(v.width() * volume);
+        p.fillRect(QRectF{v.x() - m_theme->scale(2), v.y() + 2, v.width() + m_theme->scale(2), v.height()},
+                   QColor{0, 0, 0, 120});
+        p.fillRect(QRectF{v.x(), v.y() + 4, std::max(0.0, fillW2 - m_theme->scale(2)),
+                          v.height() - m_theme->scale(4)},
+                   pal.g(u"volumeBarFill"_s, QColor{120, 190, 240}));
+        p.restore();
+    }
+}
+
+// Compact transport button: no circle outline, just the glyph; the play/pause button gets the
+// accent-filled circle from the reference design.
+void LowerBarWidget::drawCompactButton(QPainter& p, int index, const QString& icon)
+{
+    const Button& btn = m_buttons[index];
+    if(btn.rect.isEmpty() || icon.isEmpty()) {
+        return;
+    }
+    const Palette& pal   = m_theme->palette();
+    const bool isPlay    = index == Btn::PlayPause;
+    const QColor accent  = pal.g(u"progressBarFill"_s, QColor{120, 190, 240});
+    const double size    = btn.rect.width();
+    const QFont font     = m_theme->symbols(std::round(isPlay ? size * 0.42 : size * 0.5));
+
+    p.save();
+    p.setRenderHint(QPainter::Antialiasing);
+    p.translate(btn.rect.topLeft());
+
+    if(isPlay) {
+        // The big accent circle of the reference design.
+        QColor fill = accent;
+        if(btn.downAlpha > 0) {
+            fill = fill.lighter(115);
+        }
+        else if(btn.hoverAlpha > 0) {
+            fill = fill.lighter(108);
+        }
+        p.setPen(Qt::NoPen);
+        p.setBrush(fill);
+        p.drawEllipse(QRectF{0, 0, size, size});
+    }
+    else if(btn.hoverAlpha > 0 || btn.downAlpha > 0) {
+        const double alpha = std::max(btn.hoverAlpha, btn.downAlpha) / 255.0;
+        p.setPen(Qt::NoPen);
+        p.setBrush(QColor{255, 255, 255, static_cast<int>(30 * alpha)});
+        p.drawEllipse(QRectF{0, 0, size, size});
+    }
+
+    // Icon colour: dark on the accent circle, light elsewhere.
+    QColor iconColour = isPlay ? QColor{16, 24, 32} : QColor{236, 240, 245};
+    if(!isPlay && (btn.hoverAlpha > 0 || btn.downAlpha > 0)) {
+        iconColour = QColor{255, 255, 255};
+    }
+    if(index == Btn::Volume && m_showVolumeBar && !isPlay) {
+        iconColour = QColor{255, 255, 255};
+    }
+    p.setFont(font);
+    p.setPen(iconColour);
+    const QRectF ink    = QFontMetricsF{font}.tightBoundingRect(icon);
+    const double nudge  = icon == SymPlay ? ink.width() * 0.08 : 0.0;
+    const QPointF origin{size / 2 - ink.width() / 2 - ink.left() + nudge, size / 2 - ink.height() / 2 - ink.top()};
+    p.drawText(origin, icon);
+    p.restore();
+}
+
+bool LowerBarWidget::compact() const
+{
+    return m_theme->compactMode();
+}
+
 // Buttons._drawTransportButton (styleTransportButtons 'default') composited like
 // drawTopMenuBar: Default image, then Hovered/Down images with their animated alpha.
 void LowerBarWidget::drawButton(QPainter& p, int index, const QString& icon)
@@ -549,6 +841,12 @@ int LowerBarWidget::buttonAt(const QPointF& pos) const
 bool LowerBarWidget::inSeekbar(const QPointF& pos) const
 {
     const Metrics m = metrics();
+    if(m.compact) {
+        // The compact bar is a thin line: accept a generous band around it so it stays grabbable.
+        const double pad = m_theme->scale(12);
+        const QRectF area{m.seekbarX, m.seekbarY - pad, m.seekbarW, m.seekbarKnob + pad * 2};
+        return area.contains(pos);
+    }
     // Georgia's ProgressBar.mouseInThis is generous vertically
     const QRectF area{m.seekbarX, m.seekbarY - m_theme->scale(4), m.seekbarW, m.seekbarH + m_theme->scale(8)};
     return area.contains(pos);
@@ -566,6 +864,9 @@ void LowerBarWidget::seekTo(double x)
 {
     const Metrics m      = metrics();
     const uint64_t len   = m_theme->track().duration();
+    if(m.seekbarW <= 0) {
+        return;
+    }
     const double ratio   = std::clamp((x - m.seekbarX) / m.seekbarW, 0.0, 1.0);
     m_seekPreview        = static_cast<uint64_t>(ratio * static_cast<double>(len));
     update();
@@ -671,9 +972,10 @@ void LowerBarWidget::mousePressEvent(QMouseEvent* event)
         return;
     }
 
-    // Time area toggles elapsed/remaining (Georgia 'PlaybackTime' button)
+    // Time area toggles elapsed/remaining (Georgia 'PlaybackTime' button).
+    // The compact bar has no time area above the seekbar, so the toggle is default-layout only.
     const Metrics m = metrics();
-    if(pos.x() > width() * 0.75 && pos.y() < m.seekbarY) {
+    if(!m.compact && pos.x() > width() * 0.75 && pos.y() < m.seekbarY) {
         m_showRemaining = !m_showRemaining;
         update();
         return;

@@ -83,6 +83,12 @@ MainPanelWidget::MainPanelWidget(GeorgiaTheme* theme, ArtworkWidget* artwork, Pl
     m_details->setParent(this);
     setMinimumSize(400, 200);
     QObject::connect(m_theme, &GeorgiaTheme::panelChanged, this, &MainPanelWidget::updatePanels);
+    // toggling compact mode moves the album art between the half and the whole panel
+    QObject::connect(m_theme, &GeorgiaTheme::compactModeChanged, this, [this]() {
+        const int half = width() / 2;
+        m_artwork->setGeometry(m_theme->compactMode() ? rect() : QRect{0, 0, half, height()});
+        updatePanels();
+    });
     // the art rect changes after the art widgets have processed a new cover
     const auto deferPlace = [this]() { QTimer::singleShot(0, this, &MainPanelWidget::placeLyrics); };
     QObject::connect(m_theme, &GeorgiaTheme::coverChanged, this, deferPlace);
@@ -137,11 +143,14 @@ void MainPanelWidget::updatePanels()
     if(m_explorer && m_explorer->isVisible()) {
         m_explorer->hide();
     }
+    // Compact layout: the album art fills the window, so the playlist has no place beside it.
+    // Library, Biography, Lyrics and Details still work: they replace the art, as before.
+    const bool compact       = m_theme->compactMode();
     // crossfade from the current view (only when something visibly changes)
     const bool lyricsVisible = m_theme->lyricsShown() && m_theme->isPlaying();
     const auto side          = m_theme->sidePanel();
     const bool details       = m_theme->detailsShown();
-    const bool showPlaylist  = !details && side == GeorgiaTheme::SidePanel::Playlist;
+    const bool showPlaylist  = !compact && !details && side == GeorgiaTheme::SidePanel::Playlist;
     const bool showLibrary   = !details && side == GeorgiaTheme::SidePanel::Library && m_library;
     const bool showBio       = !details && side == GeorgiaTheme::SidePanel::Biography;
     const bool changing      = m_details->isVisible() != details || m_lyrics->isVisible() != lyricsVisible
@@ -152,7 +161,8 @@ void MainPanelWidget::updatePanels()
         before = grab();
     }
 
-    const bool fullLibrary = showLibrary && m_theme->libraryFullLayout();
+    // In the compact layout the library takes the whole window (there is no art beside it).
+    const bool fullLibrary = showLibrary && (compact || m_theme->libraryFullLayout());
     m_details->setVisible(details);
     m_artwork->setVisible(!details && !fullLibrary);
     if(m_library) {
@@ -246,8 +256,9 @@ void MainPanelWidget::placeLyrics()
     const bool full = m_theme->lyricsFullLayout();
     QRect area      = full ? rect() : (details ? m_details->artRect() : m_artwork->artRect());
     if(area.isEmpty()) {
-        // no album art stub: the art panel area
-        area = details ? QRect{width() / 4, 0, width() / 2, height()} : QRect{0, 0, width() / 2, height()};
+        // no album art stub: the art panel area (the whole panel in the compact layout)
+        area = details ? QRect{width() / 4, 0, width() / 2, height()}
+                       : (m_theme->compactMode() ? rect() : QRect{0, 0, width() / 2, height()});
     }
     m_lyrics->setFullLayout(full);
     m_lyrics->setDetailsBackground(details && !full);
@@ -281,15 +292,17 @@ void MainPanelWidget::loadLayoutData(const QJsonObject& layout)
 void MainPanelWidget::resizeEvent(QResizeEvent* event)
 {
     FyWidget::resizeEvent(event);
-    const int half = width() / 2;
-    m_artwork->setGeometry(0, 0, half, height());
+    const int half    = width() / 2;
+    const bool compact = m_theme->compactMode();
+    // Compact layout: the album art takes the whole panel instead of the left half.
+    m_artwork->setGeometry(compact ? rect() : QRect{0, 0, half, height()});
     m_playlist->setGeometry(half, 0, width() - half, height());
     m_biography->setGeometry(half, 0, width() - half, height());
     if(m_explorer) {
         m_explorer->setGeometry(rect());
     }
     if(m_library) {
-        const bool full = m_theme->libraryFullLayout() && m_library->isVisible();
+        const bool full = (compact || m_theme->libraryFullLayout()) && m_library->isVisible();
         m_library->setGeometry(full ? rect() : QRect{half, 0, width() - half, height()});
     }
     m_details->setGeometry(rect());

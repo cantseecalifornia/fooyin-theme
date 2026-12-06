@@ -29,6 +29,9 @@
 #include <QSplitter>
 #include <QStandardPaths>
 
+#include <algorithm>
+#include <cmath>
+
 #ifdef Q_OS_WIN
 #include <windows.h>
 #include <dwmapi.h>
@@ -37,6 +40,9 @@
 using namespace Qt::StringLiterals;
 
 namespace {
+// Compact layout: the portrait window size of the reference design.
+constexpr int CompactWidth  = 930;
+constexpr int CompactHeight = 1150;
 #ifdef Q_OS_WIN
 // Windows 11: ask DWM to round the corners of the frameless main window (ignored on Windows 10).
 class RoundedCornersFilter : public QObject
@@ -138,19 +144,27 @@ void GeorgiaPlugin::initialise(const GuiPluginContext& context)
     provider->setSubMenus(u"GeorgiaLowerBar"_s, {u"Georgia"_s});
 
     // Georgia-ReBORN Default layout: top menu, album art | playlist, lower bar.
-    const QString vertical = splitterState(Qt::Vertical, {40, 1000, 120});
+    // The compact lower bar is taller (170 instead of 120), so the splitter sizes differ too.
+    const bool compact     = m_theme->compactMode();
+    const int lowerBarSize = compact ? static_cast<int>(LowerBarWidget::CompactHeight) : 120;
+    const QString vertical = splitterState(Qt::Vertical, {40, 1000, lowerBarSize});
     const QString layout
         = uR"json({"Name":"Georgia","Widgets":[{"SplitterVertical":{"Locked":[true,false,true],"State":"%1","Widgets":[
-            {"GeorgiaTopMenu":{}},{"GeorgiaMain":{}},{"GeorgiaLowerBar":{}}]}}]})json"_s.arg(vertical);
+            {"GeorgiaTopMenu":{}},{"GeorgiaMain":{}},{"GeorgiaLowerBar":{"CompactLayout":%2}}]}}]})json"_s
+              .arg(vertical)
+              .arg(LowerBarWidget::CompactLayoutVersion);
 
     // fooyin keeps a saved copy of a layout once it has been selected, and that copy wins over the one
-    // registered here. Replace copies saved by older versions of this plugin (before GeorgiaMain).
+    // registered here. Replace copies saved by older versions of this plugin (before GeorgiaMain, or
+    // before the compact lower bar).
     const QString saved = QStandardPaths::writableLocation(QStandardPaths::GenericConfigLocation)
                         + u"/fooyin/layouts/Georgia.fyl"_s;
     if(QFile file{saved}; file.open(QIODevice::ReadOnly)) {
         const QByteArray content = file.readAll();
         file.close();
-        if(content.contains("GeorgiaArtwork") && !content.contains("GeorgiaMain")) {
+        const bool preGeorgiaMain = content.contains("GeorgiaArtwork") && !content.contains("GeorgiaMain");
+        const bool preCompact     = !content.contains(LowerBarWidget::CompactLayoutKey);
+        if(preGeorgiaMain || (compact && preCompact)) {
             QFile::remove(saved);
         }
     }
@@ -171,6 +185,25 @@ void GeorgiaPlugin::initialise(const GuiPluginContext& context)
                 mainWindow->installEventFilter(new RoundedCornersFilter(mainWindow));
 #endif
             }
+        }
+    }
+
+    // Compact layout: the reference is a narrow, tall portrait window. Only reshape a window that is
+    // still landscape, and only once per install (Georgia/CompactWindowApplied), so a size the user
+    // picked by hand is never overridden on the next start.
+    if(georgiaActive && compact && !m_settings->fileValue(u"Georgia/CompactWindowApplied"_s, false).toBool()) {
+        for(QWidget* widget : QApplication::topLevelWidgets()) {
+            auto* mainWindow = qobject_cast<QMainWindow*>(widget);
+            if(!mainWindow || mainWindow->isVisible()) {
+                continue;
+            }
+            if(mainWindow->width() > mainWindow->height()) {
+                const double height = std::min<double>(mainWindow->height() * 1.25, CompactHeight);
+                const double width  = std::round(height * CompactWidth / CompactHeight);
+                mainWindow->resize(static_cast<int>(width), static_cast<int>(height));
+            }
+            m_settings->fileSet(u"Georgia/CompactWindowApplied"_s, true);
+            break;
         }
     }
 }
