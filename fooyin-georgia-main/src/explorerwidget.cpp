@@ -1,6 +1,8 @@
 #include "explorerwidget.h"
 
+#include "backdropwidget.h"
 #include "georgiatheme.h"
+#include "glassstyle.h"
 
 #include <core/library/musiclibrary.h>
 #include <core/player/playercontroller.h>
@@ -9,6 +11,7 @@
 #include <utils/actions/widgetcontext.h>
 
 #include <QCollator>
+#include <QColor>
 #include <QContextMenuEvent>
 #include <QKeyEvent>
 #include <QMenu>
@@ -98,6 +101,12 @@ ExplorerWidget::ExplorerWidget(GeorgiaTheme* theme, MusicLibrary* library, Track
     });
     QObject::connect(m_theme, &GeorgiaTheme::trackChanged, this, qOverload<>(&QWidget::update));
     QObject::connect(m_theme->player(), &PlayerController::playStateChanged, this, qOverload<>(&QWidget::update));
+    QObject::connect(m_theme, &GeorgiaTheme::compactModeChanged, this, [this]() {
+        updateColours();
+        update();
+    });
+    // the backdrop crossfades on a track change: repaint with it, like the other panels do
+    QObject::connect(m_theme->backdrop(), &Backdrop::changed, this, qOverload<>(&QWidget::update));
 }
 
 // lib.ex.data.getHandlesArtist: %album artist% or %artist%
@@ -351,6 +360,20 @@ void ExplorerWidget::updateColours()
     m_col.sideMarker   = stub ? QColor{120, 120, 120} : m_col.light ? tint(primary, 30) : tint(primary, 25);
     m_col.closeBg      = stub ? tint(m_col.bg, 10) : m_col.light ? shade(primary, 15) : tint(primary, 15);
     m_col.star         = pal.p(u"row_rating_color"_s, QColor{255, 170, 0});
+
+    // Compact layout: the panel sits on the shared blurred backdrop, so its colours come from the
+    // one glass palette instead of the shown artwork (which is what makes Library look red).
+    if(m_theme->compactMode()) {
+        const QColor accent = m_theme->compactAccent();
+        m_col.bg            = Glass::hover();
+        m_col.light         = false;
+        m_col.line          = Glass::line();
+        m_col.text          = Glass::text();
+        m_col.textHovered   = Glass::text();
+        m_col.rowPlayingBg  = Glass::rowAccent(accent);
+        m_col.sideMarker    = accent;
+        m_col.closeBg       = Glass::hover();
+    }
 }
 
 void ExplorerWidget::layoutMetrics()
@@ -541,7 +564,13 @@ void ExplorerWidget::paintEvent(QPaintEvent* /*event*/)
 {
     QPainter p{this};
     p.setRenderHint(QPainter::SmoothPixmapTransform);
-    p.fillRect(rect(), m_col.bg);
+    // Compact layout: the same blurred cover as Lyrics and the other panels.
+    if(m_theme->compactMode()) {
+        m_theme->backdrop()->paint(p, this);
+    }
+    else {
+        p.fillRect(rect(), m_col.bg);
+    }
 
     // artwork (cropped to a square, like the main album art)
     if(m_art.width() > 0) {
@@ -553,7 +582,7 @@ void ExplorerWidget::paintEvent(QPaintEvent* /*event*/)
         else {
             p.fillRect(m_art, tint(m_col.bg, 10));
             p.setFont(m_theme->symbols(m_art.width() * 0.2));
-            p.setPen(m_col.text);
+            p.setPen(m_theme->compactMode() ? Glass::mutedText() : m_col.text);
             p.drawText(m_art, Qt::AlignCenter, QString{QChar{0xF001}});
         }
     }
@@ -575,7 +604,12 @@ void ExplorerWidget::paintEvent(QPaintEvent* /*event*/)
         const double thumbH = std::max(m_theme->scale(20), m_viewportH * m_viewportH / contentH);
         const double thumbY = m_viewportY + (m_viewportH - thumbH) * (m_scroll / (contentH - m_viewportH));
         QColor c            = m_col.textHovered;
-        c.setAlphaF(0.35F);
+        if(m_theme->compactMode()) {
+            c = Glass::scrollbar();
+        }
+        else {
+            c.setAlphaF(0.35F);
+        }
         p.fillRect(QRectF{m_column.right() + m_theme->scale(14), thumbY, m_theme->scale(5), thumbH}, c);
     }
     paintTabs(p);
@@ -815,7 +849,7 @@ void ExplorerWidget::paintAlbumGrid(QPainter& p)
             requestThumb(i);
             p.fillRect(img, tint(m_col.bg, 10));
             p.setFont(m_theme->symbols(m_thumb * 0.3));
-            p.setPen(m_col.text);
+            p.setPen(m_theme->compactMode() ? Glass::mutedText() : m_col.text);
             p.drawText(img, Qt::AlignCenter, QString{QChar{0xF001}});
             p.setFont(mainFont);
         }

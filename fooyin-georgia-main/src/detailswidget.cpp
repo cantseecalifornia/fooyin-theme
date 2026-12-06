@@ -1,10 +1,13 @@
 #include "detailswidget.h"
 
+#include "backdropwidget.h"
 #include "georgiatheme.h"
+#include "glassstyle.h"
 
 #include <core/player/playercontroller.h>
 #include <core/track.h>
 
+#include <QColor>
 #include <QDateTime>
 #include <QDir>
 #include <QFile>
@@ -220,6 +223,9 @@ DetailsWidget::DetailsWidget(GeorgiaTheme* theme, QWidget* parent)
         updateSpin();
         invalidateStatic();
     });
+    // compact mode and the backdrop crossfade both change the static layer (its background)
+    QObject::connect(m_theme, &GeorgiaTheme::compactModeChanged, this, &DetailsWidget::invalidateStatic);
+    QObject::connect(m_theme->backdrop(), &Backdrop::changed, this, &DetailsWidget::invalidateStatic);
 }
 
 QString DetailsWidget::name() const
@@ -531,8 +537,9 @@ std::vector<DetailsWidget::GridRow> DetailsWidget::gridRows() const
     add(u"Genre"_s, t.genres().join(MiddleDot));
     add(u"Style"_s, joinMeta(t, u"STYLE"_s));
     add(u"Release"_s, t.metaValue(u"RELEASE"_s));
-    // showGridCodecLogo / showGridChannelLogo 'logo' (black logos on light details backgrounds)
-    const bool lightBg     = m_theme->palette().g(u"detailsText"_s).lightnessF() < 0.5;
+    // showGridCodecLogo / showGridChannelLogo 'logo' (black logos on light details backgrounds).
+    // The compact layout always sits on the dark backdrop, so there the white logos are used.
+    const bool lightBg     = !m_theme->compactMode() && m_theme->palette().g(u"detailsText"_s).lightnessF() < 0.5;
     const QString bw       = lightBg ? u"black"_s : u"white"_s;
     const QString codecLogo = u":/georgia/images/codec/%1-%2.png"_s.arg(codecLogoName(t), bw);
     if(!codecLogoName(t).isEmpty() && QFile::exists(codecLogo)) {
@@ -673,7 +680,14 @@ void DetailsWidget::renderStatic(QPainter& p)
 {
     p.setRenderHint(QPainter::TextAntialiasing);
     const Palette& pal = m_theme->palette();
-    p.fillRect(rect(), pal.g(u"bg"_s));
+    const bool compact = m_theme->compactMode();
+    // Compact layout: the same blurred cover as Lyrics, no solid Georgia background.
+    if(compact) {
+        m_theme->backdrop()->paint(p, this);
+    }
+    else {
+        p.fillRect(rect(), pal.g(u"bg"_s));
+    }
 
     if(!m_theme->isPlaying()) {
         return;
@@ -681,9 +695,11 @@ void DetailsWidget::renderStatic(QPainter& p)
 
     // * BACKGROUND * //
     if(m_scaled.isNull()) {
-        p.fillRect(rect(), pal.g(u"detailsBg"_s));
+        if(!compact) {
+            p.fillRect(rect(), pal.g(u"detailsBg"_s));
+        }
     }
-    else {
+    else if(!compact) {
         p.fillRect(QRect{0, m_artRect.y(), m_artRect.x(), m_artRect.height()}, pal.g(u"detailsBg"_s));
         // disc shadow (static); the disc and cover are drawn per frame in paintEvent
         if(!m_disc.isNull() && !m_discShadow.isNull() && m_discRect.y() >= m_artRect.y()
@@ -702,7 +718,9 @@ void DetailsWidget::renderStatic(QPainter& p)
     }
     const double lineSpacing = m_theme->scale(30);
     double top               = (m_scaled.isNull() ? 0 : m_artRect.y()) + edge;
-    const QColor text        = pal.g(u"detailsText"_s);
+    const QColor text        = compact ? Glass::text() : pal.g(u"detailsText"_s);
+    // the metadata grid keys sit next to the values: on the glass backdrop they are the muted tone
+    const QColor keyText     = compact ? Glass::secondaryText() : text;
 
     // Album (showGridArtist/Title are off by default, so the album leads), up to two lines
     const QString album = m_theme->track().album();
@@ -784,10 +802,10 @@ void DetailsWidget::renderStatic(QPainter& p)
         }
         QColor valueColour = text;
         if(row.label == "Rating"_L1) {
-            valueColour = pal.g(u"detailsRating"_s);
+            valueColour = compact ? m_theme->compactAccent() : pal.g(u"detailsRating"_s);
         }
         p.setFont(keyFont);
-        p.setPen(text);
+        p.setPen(keyText);
         p.drawText(QRectF{edge, top, keyW, cellH}, Qt::AlignLeft | Qt::AlignTop,
                    keyFm.elidedText(row.label, Qt::ElideRight, keyW));
         if(!row.value.isEmpty()) {

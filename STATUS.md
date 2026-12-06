@@ -60,7 +60,7 @@ Playlist и Library — разные вещи, но занимают одно и
 - [x] 4а Акцентный цвет и органы управления нижней панели — правки внесены, **не собрано**
 - [x] 4б Ползунок громкости виден всегда — правки внесены, **не собрано**
 - [x] 4в Единый фон без швов (Lyrics и Backdrop) — правки внесены, **не собрано**
-- [ ] 4г Остальные разделы в стиле Lyrics
+- [x] 4г Остальные разделы в стиле Lyrics — правки внесены, **не собрано**
 
 ## Заметки (только то, что нужно помнить следующей сессии)
 
@@ -524,7 +524,87 @@ Commit и Push — за человеком (сообщение: «Phase 4c: unif
 - Не проверено, нет ли расхождения по вертикали из-за того, что `LyricsWidget` в компактном режиме
   занимает не всю панель, а `m_artRect` обложки: фон общий, но панель текстов может быть уже/уже
   позиционирована иначе, чем панель обложки.
-- Задача 4г (Library, Biography, Details, Library Explorer) не начата.
+
+### Задача 4г: остальные разделы в стиле Lyrics (сделано, локально не собрано)
+
+Новый файл `src/glassstyle.h` — пространство имён `Fooyin::Georgia::Glass` с семью inline-функциями
+цвета из таблицы задания: `text()` `{245,247,250}`, `secondaryText()` `{168,180,196}`,
+`mutedText()` `{120,132,148}`, `line()` `{255,255,255,40}`, `hover()` `{255,255,255,22}`,
+`scrollbar()` `{255,255,255,70}`, `rowAccent(accent)` (акцент с альфой 60). Заголовок добавлен в
+`SOURCES` в `CMakeLists.txt` (рядом с `georgiatheme.h`) — это единственная правка сборки.
+
+Общее для всех четырёх разделов: развилка по `m_theme->compactMode()`; в компактном режиме фон —
+`m_theme->backdrop()->paint(p, this)` (та же полоса общего размытого изображения, что у верхней
+панели, обложки, нижней панели и Lyrics), цвета — из `glassstyle.h`, в некомпактном режиме ни одна
+строка старого поведения не изменена. В каждом конструкторе добавлена подписка на
+`Backdrop::changed` (кроссфейд 350 мс) и на `compactModeChanged`.
+
+1. **Library** (`librarywidget.cpp`). `paintEvent`: `fillRect(rect(), bg)` заменён на общий `Backdrop`;
+   подчёркивание поиска, текст «Nothing found», полоса прокрутки — цвета из таблицы.
+   `paintGrid` и список строк: `nowPlayingBg` → `Glass::rowAccent(accent)`, `sideMarker` → акцент,
+   рамки выделения/наведения → `Glass::line()`, при наведении добавлена заливка `Glass::hover()`,
+   текст → `Glass::text()` / `Glass::secondaryText()`, счётчики → `Glass::mutedText()`,
+   `rowStripes` в компактном режиме отключены. Поле поиска: в компактном режиме `QPalette::Base`
+   прозрачный, текст `Glass::text()`, подсказка `Glass::secondaryText()`. Логика раскраски вынесена
+   в лямбду `applySearchPalette` и вызывается из конструктора, по `paletteChanged` и по
+   `compactModeChanged`.
+2. **Biography** (`biographywidget.cpp`). `p.fillRect(rect(), pal.p(u"bg"_s))` → общий `Backdrop`;
+   статус, заголовок артиста, линия под ним, текст биографии (`QTextDocument` + `PaintContext`) и
+   подпись «Source: Wikipedia» — цвета из таблицы.
+3. **Details** (`detailswidget.cpp`). В `renderStatic` фон `pal.g(u"bg"_s)` → общий `Backdrop`,
+   а `detailsBg` (сплошная подложка) и тень диска в компактном режиме **не рисуются** (иначе
+   перекрыли бы фон). Текст: значения `Glass::text()`, подписи-ключи `Glass::secondaryText()`,
+   `Rating` — акцент. Логотипы кодеков/каналов: `lightBg` теперь `false` в компактном режиме, то
+   есть берутся белые варианты (`...-white.png`), а не чёрные. Подписки идут на
+   `invalidateStatic`, потому что весь статический слой кэшируется в `QPixmap`.
+4. **Library Explorer** (`explorerwidget.cpp`). `p.fillRect(rect(), m_col.bg)` → общий `Backdrop`.
+   В `updateColours()` после обычного расчёта добавлен блок: в компактном режиме `m_col`
+   переопределяется целиком (`bg`/`closeBg` → `Glass::hover()`, `line` → `Glass::line()`,
+   `text`/`textHovered` → `Glass::text()`, `rowPlayingBg` → `Glass::rowAccent(accent)`,
+   `sideMarker` → акцент). Это и убирает красную заливку: она бралась из primary-цвета обложки.
+   Полоса прокрутки → `Glass::scrollbar()`, заглушки «нет обложки» → `Glass::mutedText()`.
+
+**Проверка include (обязательная по `TASKS_4.md`).** Классы, использованные в правленых файлах как
+полный тип, и их заголовки:
+- `Backdrop` (вызов `paint`) — добавлен `#include "backdropwidget.h"` во все четыре файла. Раньше тип
+  был известен только forward-объявлением через `georgiatheme.h`, чего для вызова метода **не
+  достаточно** — это ровно тот класс ошибки, на котором дважды упала сборка (`QJsonObject`).
+- `Glass` — добавлен `#include "glassstyle.h"` во все четыре файла (новый заголовок).
+- `GeorgiaTheme` (`compactMode()`, `compactAccent()`, `backdrop()`) — `#include "georgiatheme.h"` был.
+- `QColor` — добавлен явный `#include <QColor>` во все четыре файла (в `librarywidget.cpp` и
+  `explorerwidget.cpp` его не было; в `biographywidget.cpp`/`detailswidget.cpp` тоже добавлен).
+- `QPalette` — добавлен явный `#include <QPalette>` в `librarywidget.cpp` (там `QPalette::Base/Text/
+  PlaceholderText`) и в `biographywidget.cpp` (`QPalette::Text`). Раньше приходил транзитивно.
+- `QPainter` — `<QPainter>` был во всех четырёх.
+- `QWidget::update` в `qOverload<>(&QWidget::update)` — `QWidget` приходит через `*.h`
+  (`fywidget.h`/`QWidget`); `qOverload` — из `<QtGlobal>`.
+- `Palette` — через `georgiatheme.h` → `colorengine.h`, как и раньше.
+Ничего не добавлено в `*.h`: заголовки не менялись.
+
+**Локально не собрано** (правило 2). На компьютер человека ничего не устанавливалось (правило 1).
+Commit и Push — за человеком (сообщение: «Phase 4d: glass style for library, biography, details and explorer»).
+
+**Что НЕ проверено.**
+- Компиляция и линковка 4а+4б+4в+4г на GitHub не запускались ни разу.
+- Визуально не проверено главное: исчезли ли сплошные заливки у Library, Biography, Details и
+  Library Explorer; читается ли светлый текст на светлых обложках; нет ли швов на переходах между
+  страницами.
+- Не проверено, достаточно ли затемнения `150` из `Backdrop` для мелкого текста Details (кегль
+  `hdQhd4k(17,18,18)`): при необходимости править только `BackdropDim` в `backdropwidget.cpp`.
+- Не проверено, не конфликтует ли прозрачный `QPalette::Base` поиска с `WA_OpaquePaintEvent`
+  у `LibraryWidget`.
+- `MainPanelWidget::styleLibrary()` объявлена и определена, но **не вызывается ниоткуда** (мёртвый
+  код порта): она бы задала тёмную палитру и `QLineEdit` со сплошным фоном. Не трогалась — по
+  правилу «минимальные правки»; если палитра поиска когда-нибудь начнёт перебиваться, смотреть надо
+  туда.
+
+### Задача 4г: что было до правки (для отката)
+
+`librarywidget.cpp`: `paintEvent` начинался с `const QColor bg = pal.l(u"bg"_s, pal.p(u"bg"_s)); p.fillRect(rect(), bg);`; в `paintGrid` и в списке строк везде брались `pal.l(...)`; в конструкторе была одна подписка на `paletteChanged` с inline-телом (без `applySearchPalette`); `#include "backdropwidget.h"`, `"glassstyle.h"`, `<QColor>`, `<QPalette>` отсутствовали.
+`biographywidget.cpp`: `p.fillRect(rect(), pal.p(u"bg"_s))` и все цвета текста из `pal.p(...)`; `#include "backdropwidget.h"`, `"glassstyle.h"`, `<QColor>`, `<QPalette>` отсутствовали.
+`detailswidget.cpp`: `renderStatic` заливал `pal.g(u"bg"_s)` и `pal.g(u"detailsBg"_s)` всегда; `lightBg` считался без проверки компактного режима; `#include "backdropwidget.h"`, `"glassstyle.h"`, `<QColor>` отсутствовали.
+`explorerwidget.cpp`: `paintEvent` заливал `m_col.bg`; блока переопределения `m_col` не было; `#include "backdropwidget.h"`, `"glassstyle.h"`, `<QColor>` отсутствовали.
+Откат = вернуть эти строки, удалить подписки на `Backdrop::changed`/`compactModeChanged` и удалить `src/glassstyle.h` (вместе со строкой в `CMakeLists.txt`).
 
 ### Задача 4в: что было до правки (для отката)
 
@@ -572,10 +652,11 @@ Commit и Push — за человеком (сообщение: «Phase 4c: unif
 - `colorengine.cpp/.h` — `Palette`, `ColorEngine`: `QJSEngine` выполняет `:/georgia/georgia-colors.js`, `compute(...)` (97) зовёт `georgiaComputeColors`. **Отсюда зависимость от Qt6Qml.dll.**
 - `colorscheme.cpp/.h` — `SchemeColour`, `extractColourScheme(QImage, maxCount, minChroma)` (81): цвета обложки.
 - `playlistwidget.cpp/.h` — плейлист (1651 строка): строки, обложки, drag&drop, меню, пресеты.
-- `librarywidget.cpp/.h` — библиотека fooyin в оформлении Georgia.
-- `explorerwidget.cpp/.h` — панель Library Explorer (`QWidget`, не `FyWidget`).
-- `detailswidget.cpp/.h` — вкладка Details (`struct GridRow`).
-- `biographywidget.cpp/.h` — биография артиста, текст по сети (`QNetworkAccessManager`).
+- `librarywidget.cpp/.h` — библиотека fooyin в оформлении Georgia. **После 4г:** в компактном режиме фон — общий `Backdrop`, цвета из `glassstyle.h`; раскраска поиска вынесена в лямбду `applySearchPalette`; `rowStripes` отключены.
+- `explorerwidget.cpp/.h` — панель Library Explorer (`QWidget`, не `FyWidget`). **После 4г:** в `updateColours()` при компактном режиме структура `Colours m_col` переопределяется цветами из `glassstyle.h`; фон — общий `Backdrop`.
+- `detailswidget.cpp/.h` — вкладка Details (`struct GridRow`). **После 4г:** `renderStatic` в компактном режиме рисует общий `Backdrop`, не рисует `detailsBg` и тень диска, берёт белые логотипы; подписки на `Backdrop::changed`/`compactModeChanged` идут на `invalidateStatic` (статика кэшируется).
+- `biographywidget.cpp/.h` — биография артиста, текст по сети (`QNetworkAccessManager`). **После 4г:** в компактном режиме фон — общий `Backdrop`, текст светлый.
+- `glassstyle.h` — **новый в 4г.** Пространство имён `Glass` (7 inline-функций цвета) — единый источник цветов компактного режима для Library, Biography, Details, Explorer (и ориентир для Lyrics). В `CMakeLists.txt` добавлен в `SOURCES`.
 
 
 

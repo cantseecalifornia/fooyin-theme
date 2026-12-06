@@ -1,6 +1,8 @@
 #include "librarywidget.h"
 
+#include "backdropwidget.h"
 #include "georgiatheme.h"
+#include "glassstyle.h"
 
 #include <utils/settings/settingsmanager.h>
 
@@ -12,6 +14,7 @@
 
 #include <QActionGroup>
 #include <QCollator>
+#include <QColor>
 #include <QContextMenuEvent>
 #include <QJsonObject>
 #include <QKeyEvent>
@@ -19,6 +22,7 @@
 #include <QMap>
 #include <QMenu>
 #include <QPainter>
+#include <QPalette>
 #include <QRegularExpression>
 #include <QTimer>
 
@@ -73,17 +77,38 @@ LibraryWidget::LibraryWidget(GeorgiaTheme* theme, MusicLibrary* library, TrackSe
     QObject::connect(m_library, &MusicLibrary::tracksAdded, this, reloadLater);
     QObject::connect(m_library, &MusicLibrary::tracksDeleted, this, reloadLater);
     QObject::connect(m_library, &MusicLibrary::tracksMetadataChanged, this, reloadLater);
-    QObject::connect(m_theme, &GeorgiaTheme::paletteChanged, this, [this]() {
+    // The search box takes its colours from the panel: on the compact backdrop it has no fill of its
+    // own, light text and the shared divider colour underneath.
+    const auto applySearchPalette = [this]() {
         const Palette& pal = m_theme->palette();
         QPalette qp        = m_search->palette();
-        qp.setColor(QPalette::Base, pal.l(u"bg"_s, pal.p(u"bg"_s)));
-        qp.setColor(QPalette::Text, pal.l(u"search"_s, pal.p(u"row_title_normal"_s)));
-        QColor placeholder = pal.l(u"search"_s, pal.p(u"row_title_normal"_s));
-        placeholder.setAlphaF(0.6F);
-        qp.setColor(QPalette::PlaceholderText, placeholder);
+        if(m_theme->compactMode()) {
+            qp.setColor(QPalette::Base, Qt::transparent);
+            qp.setColor(QPalette::Text, Glass::text());
+            QColor placeholder = Glass::secondaryText();
+            placeholder.setAlphaF(0.6F);
+            qp.setColor(QPalette::PlaceholderText, placeholder);
+        }
+        else {
+            qp.setColor(QPalette::Base, pal.l(u"bg"_s, pal.p(u"bg"_s)));
+            qp.setColor(QPalette::Text, pal.l(u"search"_s, pal.p(u"row_title_normal"_s)));
+            QColor placeholder = pal.l(u"search"_s, pal.p(u"row_title_normal"_s));
+            placeholder.setAlphaF(0.6F);
+            qp.setColor(QPalette::PlaceholderText, placeholder);
+        }
         m_search->setPalette(qp);
+    };
+    QObject::connect(m_theme, &GeorgiaTheme::paletteChanged, this, [this, applySearchPalette]() {
+        applySearchPalette();
         update();
     });
+    QObject::connect(m_theme, &GeorgiaTheme::compactModeChanged, this, [this, applySearchPalette]() {
+        applySearchPalette();
+        update();
+    });
+    // the backdrop crossfades on a track change: repaint with it, like the other panels do
+    QObject::connect(m_theme->backdrop(), &Backdrop::changed, this, qOverload<>(&QWidget::update));
+    applySearchPalette();
     QObject::connect(m_theme, &GeorgiaTheme::trackChanged, this, [this]() {
         m_playingId = m_theme->track().isValid() ? m_theme->track().id() : -1;
         update();
@@ -403,6 +428,8 @@ void LibraryWidget::selectAlbum(int index)
 void LibraryWidget::paintGrid(QPainter& p)
 {
     const Palette& pal  = m_theme->palette();
+    const bool compact  = m_theme->compactMode();
+    const QColor accent = m_theme->compactAccent();
     const int sh        = searchHeight();
     const double cw     = cellWidth();
     const double ch     = cellHeight();
@@ -435,11 +462,11 @@ void LibraryWidget::paintGrid(QPainter& p)
 
         // drawSelBg: now playing / selection background behind the cell
         if(playing) {
-            p.fillRect(cell, pal.l(u"nowPlayingBg"_s, pal.p(u"row_nowplaying_bg"_s)));
+            p.fillRect(cell, compact ? Glass::rowAccent(accent) : pal.l(u"nowPlayingBg"_s, pal.p(u"row_nowplaying_bg"_s)));
         }
         if(selected) {
-            p.fillRect(cell, pal.l(u"nowPlayingBg"_s, pal.p(u"row_nowplaying_bg"_s)));
-            p.setPen(QPen{pal.l(u"selectionFrame"_s, pal.p(u"row_selection_frame"_s)), 1});
+            p.fillRect(cell, compact ? Glass::rowAccent(accent) : pal.l(u"nowPlayingBg"_s, pal.p(u"row_nowplaying_bg"_s)));
+            p.setPen(QPen{compact ? Glass::line() : pal.l(u"selectionFrame"_s, pal.p(u"row_selection_frame"_s)), 1});
             p.setBrush(Qt::NoBrush);
             p.drawRect(cell.adjusted(0.5, 0.5, -0.5, -0.5));
         }
@@ -461,13 +488,14 @@ void LibraryWidget::paintGrid(QPainter& p)
             p.drawPixmap(imgRect, cover, QRectF{(src.width() - side) / 2, (src.height() - side) / 2, side, side});
         }
         else {
-            p.fillRect(imgRect, pal.l(u"rowStripes"_s, pal.p(u"row_stripes_bg"_s)));
+            // no row stripes on the glass backdrop: just a dim placeholder
+            p.fillRect(imgRect, compact ? Glass::hover() : pal.l(u"rowStripes"_s, pal.p(u"row_stripes_bg"_s)));
             p.setFont(m_theme->symbols(im * 0.3));
-            p.setPen(pal.l(u"count"_s, pal.p(u"row_title_normal"_s)));
+            p.setPen(compact ? Glass::mutedText() : pal.l(u"count"_s, pal.p(u"row_title_normal"_s)));
             p.drawText(imgRect, Qt::AlignCenter, QString{QChar{0xF001}}); // MusicNote stub
         }
         if(hovered && !selected) {
-            p.setPen(QPen{pal.l(u"hoverFrame"_s, pal.p(u"row_selection_frame"_s)), 1});
+            p.setPen(QPen{compact ? Glass::line() : pal.l(u"hoverFrame"_s, pal.p(u"row_selection_frame"_s)), 1});
             p.setBrush(Qt::NoBrush);
             p.drawRect(imgRect.adjusted(-0.5, -0.5, 0.5, 0.5));
         }
@@ -475,13 +503,14 @@ void LibraryWidget::paintGrid(QPainter& p)
         // labels (albumArtLabelType 1: bottom) - album (group) and artist (lot)
         const double ly = imgRect.bottom() + m_theme->scale(6);
         p.setFont(grpFont);
-        p.setPen(playing ? pal.l(u"text_nowp"_s, pal.p(u"row_title_playing"_s))
+        p.setPen(compact ? (playing ? accent : Glass::text())
+                         : playing ? pal.l(u"text_nowp"_s, pal.p(u"row_title_playing"_s))
                          : (hovered || selected) ? pal.l(u"text_h"_s, pal.p(u"row_title_selected"_s))
                                                  : pal.l(u"text"_s, pal.p(u"row_title_normal"_s)));
         p.drawText(QRectF{imgRect.left(), ly, im, grpFm.height()}, Qt::AlignHCenter | Qt::AlignTop,
                    grpFm.elidedText(album.title, Qt::ElideRight, im));
         p.setFont(lotFont);
-        QColor lot = pal.l(u"text"_s, pal.p(u"row_title_normal"_s));
+        QColor lot = compact ? Glass::secondaryText() : pal.l(u"text"_s, pal.p(u"row_title_normal"_s));
         lot.setAlphaF(0.75F);
         p.setPen(lot);
         p.drawText(QRectF{imgRect.left(), ly + grpFm.height(), im, lotFm.height()}, Qt::AlignHCenter | Qt::AlignTop,
@@ -588,18 +617,25 @@ void LibraryWidget::paintEvent(QPaintEvent* /*event*/)
 {
     QPainter p{this};
     p.setRenderHint(QPainter::TextAntialiasing);
-    const Palette& pal = m_theme->palette();
-    const QColor bg    = pal.l(u"bg"_s, pal.p(u"bg"_s));
-    p.fillRect(rect(), bg);
+    const Palette& pal  = m_theme->palette();
+    const bool compact  = m_theme->compactMode();
+    const QColor accent = m_theme->compactAccent();
+    // Compact layout: the same blurred cover as Lyrics and the other panels, no solid Georgia fill.
+    if(compact) {
+        m_theme->backdrop()->paint(p, this);
+    }
+    else {
+        p.fillRect(rect(), pal.l(u"bg"_s, pal.p(u"bg"_s)));
+    }
 
     // search box underline (lib.ui.col.s_line)
     const int sh = searchHeight();
     p.fillRect(QRect{m_theme->scaleI(20), m_search->geometry().bottom() + 2, width() - m_theme->scaleI(40), 1},
-               pal.l(u"s_line"_s, pal.p(u"header_line_normal"_s)));
+               compact ? Glass::line() : pal.l(u"s_line"_s, pal.p(u"header_line_normal"_s)));
 
     if(m_tracks.empty()) {
         p.setFont(m_theme->font(u"Segoe UI"_s, {}, m_theme->hdQhd4k(12, 14, 14)));
-        p.setPen(pal.l(u"text"_s, pal.p(u"row_title_normal"_s)));
+        p.setPen(compact ? Glass::secondaryText() : pal.l(u"text"_s, pal.p(u"row_title_normal"_s)));
         p.drawText(rect().adjusted(0, sh, 0, 0), Qt::AlignCenter, tr("Nothing found\n\nAdd a library in fooyin's settings"));
         return;
     }
@@ -612,7 +648,7 @@ void LibraryWidget::paintEvent(QPaintEvent* /*event*/)
             const double thumbH = std::max(m_theme->scale(20), viewH * viewH / contentH);
             const double thumbY = sh + (viewH - thumbH) * (m_scroll / (contentH - viewH));
             p.fillRect(QRectF{width() - m_theme->scale(8), thumbY, m_theme->scale(6), thumbH},
-                       pal.l(u"sbarNormal"_s, pal.p(u"sbar_thumb_normal"_s)));
+                       compact ? Glass::scrollbar() : pal.l(u"sbarNormal"_s, pal.p(u"sbar_thumb_normal"_s)));
         }
         return;
     }
@@ -644,17 +680,22 @@ void LibraryWidget::paintEvent(QPaintEvent* /*event*/)
 
         // full line selection / now playing (lib-populate.js draw: nowPlayingBg + sideMarker, selectionFrame)
         if(playing) {
-            p.fillRect(rowRect, pal.l(u"nowPlayingBg"_s, pal.p(u"row_nowplaying_bg"_s)));
-            p.fillRect(QRectF{0, y, sideMark, static_cast<double>(rh)}, pal.l(u"sideMarker"_s, pal.p(u"row_sideMarker"_s)));
+            p.fillRect(rowRect, compact ? Glass::rowAccent(accent) : pal.l(u"nowPlayingBg"_s, pal.p(u"row_nowplaying_bg"_s)));
+            p.fillRect(QRectF{0, y, sideMark, static_cast<double>(rh)},
+                       compact ? accent : pal.l(u"sideMarker"_s, pal.p(u"row_sideMarker"_s)));
         }
         if(selected) {
-            p.setPen(QPen{pal.l(u"selectionFrame"_s, pal.p(u"row_selection_frame"_s)), 1});
+            p.setPen(QPen{compact ? Glass::line() : pal.l(u"selectionFrame"_s, pal.p(u"row_selection_frame"_s)), 1});
             p.setBrush(Qt::NoBrush);
             p.drawRect(rowRect.adjusted(0.5, 0.5, -1.5, -0.5));
-            p.fillRect(QRectF{0, y, sideMark, static_cast<double>(rh)}, pal.l(u"sideMarker"_s, pal.p(u"row_sideMarker"_s)));
+            p.fillRect(QRectF{0, y, sideMark, static_cast<double>(rh)},
+                       compact ? accent : pal.l(u"sideMarker"_s, pal.p(u"row_sideMarker"_s)));
         }
         else if(hovered) {
-            p.setPen(QPen{pal.l(u"hoverFrame"_s, pal.p(u"row_selection_frame"_s)), 1});
+            if(compact) {
+                p.fillRect(rowRect, Glass::hover());
+            }
+            p.setPen(QPen{compact ? Glass::line() : pal.l(u"hoverFrame"_s, pal.p(u"row_selection_frame"_s)), 1});
             p.setBrush(Qt::NoBrush);
             p.drawRect(rowRect.adjusted(0.5, 0.5, -1.5, -0.5));
         }
@@ -664,7 +705,8 @@ void LibraryWidget::paintEvent(QPaintEvent* /*event*/)
 
         // node: Georgia 'Clean +|-' (nodeStyle 5)
         if(!node->leaf) {
-            const QColor iconColour = playing  ? pal.l(u"text_nowp"_s, pal.p(u"row_title_playing"_s))
+            const QColor iconColour = compact ? (playing ? accent : hovered || selected ? Glass::text() : Glass::secondaryText())
+                                    : playing  ? pal.l(u"text_nowp"_s, pal.p(u"row_title_playing"_s))
                                     : hovered  ? pal.l(u"iconPlus_h"_s, pal.p(u"row_title_selected"_s))
                                     : selected ? pal.l(u"iconPlus_sel"_s, pal.p(u"row_title_selected"_s))
                                                : pal.l(u"iconPlus"_s, pal.p(u"row_title_normal"_s));
@@ -685,12 +727,13 @@ void LibraryWidget::paintEvent(QPaintEvent* /*event*/)
             const QString count = QString::number(node->tracks.size());
             p.setFont(countFont);
             countW = QFontMetricsF{countFont}.horizontalAdvance(count) + rh * 0.2;
-            p.setPen(pal.l(u"count"_s, pal.p(u"row_title_normal"_s)));
+            p.setPen(compact ? Glass::mutedText() : pal.l(u"count"_s, pal.p(u"row_title_normal"_s)));
             p.drawText(QRectF{width() - margin - countW, y, countW, static_cast<double>(rh)},
                        Qt::AlignRight | Qt::AlignVCenter, count);
         }
 
-        const QColor textColour = playing  ? pal.l(u"text_nowp"_s, pal.p(u"row_title_playing"_s))
+        const QColor textColour = compact ? (playing ? accent : hovered || selected ? Glass::text() : Glass::secondaryText())
+                                : playing  ? pal.l(u"text_nowp"_s, pal.p(u"row_title_playing"_s))
                                 : selected ? pal.l(u"textSel"_s, pal.p(u"row_title_selected"_s))
                                 : hovered  ? pal.l(u"text_h"_s, pal.p(u"row_title_selected"_s))
                                            : pal.l(u"text"_s, pal.p(u"row_title_normal"_s));
@@ -713,7 +756,7 @@ void LibraryWidget::paintEvent(QPaintEvent* /*event*/)
         const double thumbH = std::max(m_theme->scale(20), viewH * viewH / contentH);
         const double thumbY = sh + (viewH - thumbH) * (m_scroll / (contentH - viewH));
         p.fillRect(QRectF{width() - m_theme->scale(8), thumbY, m_theme->scale(6), thumbH},
-                   pal.l(u"sbarNormal"_s, pal.p(u"sbar_thumb_normal"_s)));
+                   compact ? Glass::scrollbar() : pal.l(u"sbarNormal"_s, pal.p(u"sbar_thumb_normal"_s)));
     }
 }
 

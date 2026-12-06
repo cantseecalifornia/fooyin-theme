@@ -32,6 +32,7 @@ create_fooyin_plugin(
         src/georgiaplugin.h
         src/georgiatheme.cpp
         src/georgiatheme.h
+        src/glassstyle.h
         src/librarywidget.cpp
         src/librarywidget.h
         src/lowerbarwidget.cpp

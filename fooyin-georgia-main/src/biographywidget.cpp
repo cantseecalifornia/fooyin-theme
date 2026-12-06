@@ -1,11 +1,14 @@
 #include "biographywidget.h"
 
+#include "backdropwidget.h"
 #include "georgiatheme.h"
+#include "glassstyle.h"
 
 #include <core/track.h>
 #include <utils/settings/settingsmanager.h>
 
 #include <QCryptographicHash>
+#include <QColor>
 #include <QDateTime>
 #include <QDir>
 #include <QFile>
@@ -15,6 +18,7 @@
 #include <QNetworkAccessManager>
 #include <QNetworkReply>
 #include <QPainter>
+#include <QPalette>
 #include <QRegularExpression>
 #include <QStandardPaths>
 #include <QAbstractTextDocumentLayout>
@@ -53,6 +57,9 @@ BiographyWidget::BiographyWidget(GeorgiaTheme* theme, QWidget* parent)
         }
     });
     QObject::connect(m_theme, &GeorgiaTheme::paletteChanged, this, qOverload<>(&QWidget::update));
+    QObject::connect(m_theme, &GeorgiaTheme::compactModeChanged, this, qOverload<>(&QWidget::update));
+    // the backdrop crossfades on a track change: repaint with it, like the other panels do
+    QObject::connect(m_theme->backdrop(), &Backdrop::changed, this, qOverload<>(&QWidget::update));
 }
 
 QString BiographyWidget::name() const
@@ -375,7 +382,14 @@ void BiographyWidget::paintEvent(QPaintEvent* /*event*/)
     p.setRenderHint(QPainter::TextAntialiasing);
     p.setRenderHint(QPainter::SmoothPixmapTransform);
     const Palette& pal = m_theme->palette();
-    p.fillRect(rect(), pal.p(u"bg"_s));
+    const bool compact = m_theme->compactMode();
+    // Compact layout: the shared blurred cover, light text, no solid Georgia fill.
+    if(compact) {
+        m_theme->backdrop()->paint(p, this);
+    }
+    else {
+        p.fillRect(rect(), pal.p(u"bg"_s));
+    }
 
     const double margin = m_theme->scale(40);
     const double w      = width() - margin * 2;
@@ -383,7 +397,7 @@ void BiographyWidget::paintEvent(QPaintEvent* /*event*/)
 
     if(!m_status.isEmpty() && m_text.isEmpty()) {
         p.setFont(m_theme->font(u"Segoe UI"_s, u"Semibold"_s, m_theme->hdQhd4k(15, 17, 17)));
-        p.setPen(pal.p(u"row_title_normal"_s));
+        p.setPen(compact ? Glass::secondaryText() : pal.p(u"row_title_normal"_s));
         p.drawText(rect(), Qt::AlignCenter, m_status);
         return;
     }
@@ -400,11 +414,11 @@ void BiographyWidget::paintEvent(QPaintEvent* /*event*/)
     // artist name (playlist header font) and text
     const QFont titleFont = m_theme->font(u"Segoe UI"_s, u"Semibold"_s, m_theme->hdQhd4k(15, 17, 17) + 5);
     p.setFont(titleFont);
-    p.setPen(pal.p(u"header_artist_normal"_s));
+    p.setPen(compact ? Glass::text() : pal.p(u"header_artist_normal"_s));
     const double titleH = QFontMetricsF{titleFont}.height();
     p.drawText(QRectF{margin, y, w, titleH}, Qt::AlignLeft | Qt::AlignVCenter, m_title.isEmpty() ? m_artist : m_title);
     y += titleH + m_theme->scale(10);
-    p.setPen(QPen{pal.p(u"header_line_normal"_s), 1});
+    p.setPen(QPen{compact ? Glass::line() : pal.p(u"header_line_normal"_s), 1});
     p.drawLine(QPointF{margin, std::floor(y) + 0.5}, QPointF{margin + w, std::floor(y) + 0.5});
     y += m_theme->scale(14);
 
@@ -418,16 +432,17 @@ void BiographyWidget::paintEvent(QPaintEvent* /*event*/)
     doc.setDefaultStyleSheet({});
     p.save();
     p.translate(margin, y);
-    p.setPen(pal.p(u"row_title_normal"_s));
+    const QColor body = compact ? Glass::text() : pal.p(u"row_title_normal"_s);
+    p.setPen(body);
     QAbstractTextDocumentLayout::PaintContext ctx;
-    ctx.palette.setColor(QPalette::Text, pal.p(u"row_title_normal"_s));
+    ctx.palette.setColor(QPalette::Text, body);
     doc.documentLayout()->draw(&p, ctx);
     p.restore();
     y += doc.size().height() + margin;
 
     if(!m_text.isEmpty()) {
         p.setFont(m_theme->font(u"Segoe UI"_s, {}, m_theme->hdQhd4k(11, 12, 12)));
-        p.setPen(pal.p(u"header_info_normal"_s));
+        p.setPen(compact ? Glass::mutedText() : pal.p(u"header_info_normal"_s));
         p.drawText(QRectF{margin, y - margin + m_theme->scale(6), w, m_theme->scale(20)}, Qt::AlignRight,
                    u"Source: Wikipedia (CC BY-SA)"_s);
     }
