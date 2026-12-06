@@ -56,6 +56,12 @@ Playlist и Library — разные вещи, но занимают одно и
 - [x] 7 Размытый фон (Backdrop) — компилируется
 - [ ] 8 Шлифовка — не начата
 
+## Задачи 4 (TASKS_4.md)
+- [x] 4а Акцентный цвет и органы управления нижней панели — правки внесены, **не собрано**
+- [ ] 4б Ползунок громкости виден всегда
+- [ ] 4в Единый фон без швов (Lyrics и Backdrop)
+- [ ] 4г Остальные разделы в стиле Lyrics
+
 ## Заметки (только то, что нужно помнить следующей сессии)
 
 ### СБОРКА КОМПАКТНОГО РЕЖИМА: ДВЕ КРАСНЫЕ СБОРКИ, ОБЕ C2676 (исправлено)
@@ -363,6 +369,61 @@ fooyin-georgia-main/.github/scripts/setup-build.sh`** и убедиться, ч�
 - `%APPDATA%\fooyin` — это база (`fooyin.db`), а `%LOCALAPPDATA%\fooyin` — конфиг, плагины
   и раскладки.
 
+### Задача 4а: акцентный цвет и органы управления нижней панели (сделано, локально не собрано)
+
+Сделана только задача 4а из `TASKS_4.md`. Задачи 4б, 4в, 4г не начаты.
+
+1. **`georgiatheme.h/.cpp` — два новых метода рядом с `compactMode()`:**
+   - `QColor compactAccent() const` — берёт `palette().g(u"progressBarFill"_s, fallback)`, переводит в
+     HSL и возвращает яркий насыщенный вариант: `s = clamp(s, 0.55, 0.90)`, `l = clamp(l, 0.58, 0.74)`.
+     Если `h < 0` или `s < 0.28` (серая обложка, нет пригодного тона) — светло-голубой фолбэк
+     `{160, 210, 245}`. Сигнатура `palette().g(key, fallback)` совпала с той, что используется в
+     `lowerbarwidget.cpp`, так что вызов оставлен как в задании.
+   - `static QColor onAccent(const QColor& accent)` — `accent.lightnessF() > 0.5` ? `{16, 24, 32}` :
+     `{255, 255, 255}`.
+2. **`lowerbarwidget.cpp`, `paintCompact`:** `pal.g(u"progressBarFill"_s, ...)` заменён на
+   `m_theme->compactAccent()` (одна переменная `accent` на всю функцию). Заполненная часть сикбара —
+   акцент вместо белого; ручка — акцент, при перетаскивании `accent.lighter(130)`; незаполненная часть
+   осталась `QColor{255, 255, 255, 60}`; строка громкости — `accent`. Подписи времени, название и
+   артист не тронуты (остались белый и серо-голубой).
+3. **`lowerbarwidget.cpp`, `drawCompactButton`:** значки неплейных кнопок (назад, вперёд, режим,
+   громкость) теперь окрашены акцентом; при наведении `accent.lighter(115)`, при нажатии
+   `accent.lighter(130)` — вместо белого. У кнопки play/pause заливка круга — акцент, значок —
+   `GeorgiaTheme::onAccent(accent)`, а под кругом нарисован эллипс на 2 px больше с
+   `QColor{0, 0, 0, 90}`, чтобы кнопка отделялась от тёмного фона. Белая подсветка значка громкости
+   по `m_showVolumeBar` убрана (она противоречила пункту 2 задания).
+4. `lowerbarwidget.cpp`: локальная `const Palette& pal` в `paintCompact` и `drawCompactButton` больше
+   не нужна и удалена (в `paintEvent` и `drawButton` переменная `pal` осталась, она ещё используется).
+
+**Проверка include (обязательная по `TASKS_4.md`).** Использованные как полный тип классы:
+`QColor` в `georgiatheme.cpp`/`.h`/`lowerbarwidget.cpp` — добавлен явный `#include <QColor>` во все три
+файла (раньше приходил транзитивно; теперь не полагаемся на это). `std::clamp` в `georgiatheme.cpp` —
+добавлен `#include <algorithm>` (в файле его не было; `std::max` в строке 304 работал транзитивно
+через другие заголовки). `GeorgiaTheme` в `lowerbarwidget.cpp` — `#include "georgiatheme.h"` уже был.
+`Palette` там же — приходит через `georgiatheme.h` (он включает `colorengine.h`), и после удаления
+локальной `pal` из компактных функций `Palette` в них больше не упоминается. `QPointF`, `QRectF`,
+`QFontMetricsF`, `QPainter` — уже подключены (`<QPainter>`, `<QPainterPath>`).
+`QFontMetricsF`/`QPointF` в `georgiatheme.cpp` не используются, там только `QColor` и `std::clamp`.
+
+**Локально не собрано** (правило 2). На компьютер человека ничего не устанавливалось (правило 1).
+Commit и Push — за человеком (сообщение: «Phase 4a: compact accent colour and lower bar controls»).
+
+**Что НЕ проверено.**
+- Компиляция и линковка задачи 4а не проверялись ни локально, ни на GitHub.
+- Визуально не проверено: читается ли акцент на светлых, тёмных и серых обложках; достаточно ли
+  тёмной обводки вокруг круга play/pause; как выглядит ручка сикбара при перетаскивании.
+- Порог `s < 0.28` для «серой» обложки и границы `clamp` взяты из задания, на реальных обложках
+  не подбирались.
+
+### Задача 4а: что было до правки (для отката)
+
+В компактных функциях `paintCompact` и `drawCompactButton` акцент брался из палитры напрямую:
+`const QColor accent = pal.g(u"progressBarFill"_s, QColor{120, 190, 240});`, а полоса громкости —
+`pal.g(u"volumeBarFill"_s, QColor{120, 190, 240})`. Значок play/pause был `QColor{16, 24, 32}`,
+остальные значки `QColor{236, 240, 245}`, при наведении `QColor{255, 255, 255}`; заполненная часть
+сикбара была `QColor{255, 255, 255, 210}`, ручка при перетаскивании — `QColor{255, 255, 255}`.
+Откат = вернуть эти строки и удалить два метода из `georgiatheme`.
+
 ## Карта кода
 
 **Сборка.** `CMakeLists.txt` — в `fooyin-georgia-main/` (корень CMake, не корень git). Workflow — только `.github/workflows/build.yml` **в корне репозитория** (в подпапке GitHub его не видит); для `run:` задан `defaults.run.working-directory: fooyin-georgia-main`.
@@ -374,10 +435,10 @@ fooyin-georgia-main/.github/scripts/setup-build.sh`** и убедиться, ч�
   **После фазы 2в:** в `namespace {}` перед `splitterState` лежит `RoundedCornersFilter` (только под
   `Q_OS_WIN`), он ставится фильтром событий на главное окно рядом с `FramelessWindowHint`; в
   `CMakeLists.txt` цель `georgia` линкуется с `dwmapi`. Строки ниже сдвинулись примерно на +33.
-- `georgiatheme.cpp/.h` — состояние темы. **Настройки, меняющие панели:** `m_sidePanel` (по умолчанию `Playlist`), `m_detailsShown`, `m_lyricsShown`, `libraryFullLayout`; плюс `themeKey`, `spinDiscArt`. **Сигнал `panelChanged()`** эмитится из `toggleSidePanel`, `setDetailsShown`, `setLyricsShown`, `setLyricsFullLayout`, `setLibraryFullLayout` (142–223); ещё `paletteChanged`, `coverChanged`, `trackChanged`. Методы: `handleTrackChanged`, `requestCover`, `applyCover`, `cycleAlbumArt`, `recomputeColours`, `loadFonts`. Здесь же `enum class SidePanel {Playlist, Library, Biography}`.
+- `georgiatheme.cpp/.h` — состояние темы. **Настройки, меняющие панели:** `m_sidePanel` (по умолчанию `Playlist`), `m_detailsShown`, `m_lyricsShown`, `libraryFullLayout`; плюс `themeKey`, `spinDiscArt`. **Сигнал `panelChanged()`** эмитится из `toggleSidePanel`, `setDetailsShown`, `setLyricsShown`, `setLyricsFullLayout`, `setLibraryFullLayout` (142–223); ещё `paletteChanged`, `coverChanged`, `trackChanged`. Методы: `handleTrackChanged`, `requestCover`, `applyCover`, `cycleAlbumArt`, `recomputeColours`, `loadFonts`. Здесь же `enum class SidePanel {Playlist, Library, Biography}`. **После 4а:** `compactAccent()` и `static onAccent()` сразу после `setCompactMode()`; include `QColor` и `algorithm` добавлены явно.
 - `topmenuwidget.cpp/.h` — верхнее меню. **`m_buttons` строится в конструкторе (94–104):** `Menu`, пункты `MenuButtons`, `Options`, панельные `Details/Library/Biography/Lyrics/Rating`, `Minimize/Maximize/Close`. Размеры — `layout()` (~433), отрисовка — `paintEvent` (463). **Клик меняет панель в `openMenu(index)`** (индекс по `m_buttons[i].rect.contains(pos)`, ~552, вызов из `mouseReleaseEvent`): `Details` → `setDetailsShown(!detailsShown())`, `Library`/`Biography` → `toggleSidePanel(SidePanel::…)`, `Lyrics` → `setLyricsShown(…)`, `Rating` → меню, `Menu`/`Options` → `setExpanded`/QMenu, системные → `triggerCaption`.
 - `mainpanelwidget.cpp/.h` — центр. **`updatePanels()` (134):** читает `lyricsShown()`, `sidePanel()`, `detailsShown()`, `libraryFullLayout()`; `fullLibrary = showLibrary && libraryFullLayout()` (155); обложка скрыта при `details || fullLibrary` (157); библиотека — весь `rect()` в полном режиме, иначе правая половина (159–160); в конце `placeLyrics()` и `FadeOverlay`. Подписан на `panelChanged` (85). **`resizeEvent` (281)** — раскладка обложка/плейлист: `half = width()/2`, обложка `0,0,half,height`, плейлист и биография `half,0,width-half,height`, детали и проводник — весь `rect()`, библиотека — правая половина либо весь `rect()` при `libraryFullLayout()`.
-- `lowerbarwidget.cpp/.h` — нижняя панель, всё вручную. **Метрики:** `struct Metrics` (в `.h`) заполняется в **`metrics()` (194)**: `seekbarX/W/H/Y`, `btnSize`, `btnSpacing`, `btnY`, `volumeBar`, `edgeMargin`, `textMargin`; высота — `updateFixedHeight()` (189), `setFixedHeight(scaleI(120))`. **Кнопки:** `layoutButtons()` (223); в `paintEvent` (242) вызовы `drawButton(...)` (420–425), сама отрисовка — `drawButton` (453). Текст и seekbar — `paintEvent` (~321, ~395); перемотка — `m_seeking`, `inSeekbar`. **После фазы 2б:** значок центрируется в `drawButton`/`drawLayer` по `tightBoundingRect`; номер трека не выводится (`trackNumber` помечена `[[maybe_unused]]`); `oneLine = false`, `twoLines = true`. Номера строк ниже — до правок.
+- `lowerbarwidget.cpp/.h` — нижняя панель, всё вручную. **Метрики:** `struct Metrics` (в `.h`) заполняется в **`metrics()` (194)**: `seekbarX/W/H/Y`, `btnSize`, `btnSpacing`, `btnY`, `volumeBar`, `edgeMargin`, `textMargin`; высота — `updateFixedHeight()` (189), `setFixedHeight(scaleI(120))`. **Кнопки:** `layoutButtons()` (223); в `paintEvent` (242) вызовы `drawButton(...)` (420–425), сама отрисовка — `drawButton` (453). Текст и seekbar — `paintEvent` (~321, ~395); перемотка — `m_seeking`, `inSeekbar`. **После фазы 2б:** значок центрируется в `drawButton`/`drawLayer` по `tightBoundingRect`; номер трека не выводится (`trackNumber` помечена `[[maybe_unused]]`); `oneLine = false`, `twoLines = true`. Номера строк ниже — до правок. **После 4а:** в `paintCompact` и `drawCompactButton` акцент берётся из `m_theme->compactAccent()` (локальная `pal` там удалена); круг play/pause получил тёмную обводку `QColor{0,0,0,90}` на 2 px больше круга.
 - `lyricswidget.cpp/.h` — текст песни. **Размытие обложки — `updateBlurredCover()` (476)**, подключено к `m_theme->coverChanged` (84): обложка → 24×24, затем 12×12 → 48×48 (`SmoothTransformation`), растягивается и затемняется; результат — `m_blurred` (`QPixmap`), рисуется в `paintEvent` (~781).
 - `artworkwidget.cpp/.h` — обложка: `updateScaled()` (95), `paintEvent` (157), `resizeEvent` (66), `wheelEvent` (73), `mouseDoubleClickEvent` (83, `cycleAlbumArt`).
 - `colorengine.cpp/.h` — `Palette`, `ColorEngine`: `QJSEngine` выполняет `:/georgia/georgia-colors.js`, `compute(...)` (97) зовёт `georgiaComputeColors`. **Отсюда зависимость от Qt6Qml.dll.**

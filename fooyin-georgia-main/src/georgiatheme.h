@@ -5,6 +5,7 @@
 #include <core/player/playerdefs.h>
 #include <core/track.h>
 
+#include <QColor>
 #include <QFont>
 #include <QObject>
 #include <QPixmap>
@@ -94,6 +95,11 @@ public:
     //! narrow window: one big rounded cover filling the window, playlist hidden, column lower bar
     [[nodiscard]] bool compactMode() const;
     void setCompactMode(bool compact);
+    //! accent colour for the compact layout: the cover's accent, made bright and saturated enough to
+    //! stand out on the dark backdrop; a light blue when the cover has no usable colour
+    [[nodiscard]] QColor compactAccent() const;
+    //! icon colour that reads on top of an accent-filled shape
+    [[nodiscard]] static QColor onAccent(const QColor& accent);
     //! the blurred cover behind every panel of the compact layout (null when compact mode is off)
     [[nodiscard]] Backdrop* backdrop() const;
 

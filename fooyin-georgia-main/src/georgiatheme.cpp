@@ -8,6 +8,7 @@
 #include <gui/coverprovider.h>
 
 #include <QCoreApplication>
+#include <QColor>
 #include <QDir>
 #include <QFile>
 #include <QJsonDocument>
@@ -19,6 +20,8 @@
 #include <QScreen>
 #include <QStandardPaths>
 #include <QtConcurrent>
+
+#include <algorithm>
 
 Q_LOGGING_CATEGORY(GEORGIA, "fy.georgia")
 
@@ -154,6 +157,28 @@ void GeorgiaTheme::setCompactMode(bool compact)
         emit compactModeChanged();
         emit panelChanged();
     }
+}
+
+// The compact layout paints light text and accents on top of a dark, blurred cover. The cover's own
+// accent colour is often too dark or too grey to read there, so it is forced into a bright, saturated
+// range; a cover with no usable hue falls back to the reference design's light blue.
+QColor GeorgiaTheme::compactAccent() const
+{
+    const QColor fallback{160, 210, 245};
+    const QColor base = palette().g(u"progressBarFill"_s, fallback);
+    float h{0}, s{0}, l{0};
+    base.getHslF(&h, &s, &l);
+    if(h < 0 || s < 0.28F) { // grey cover: no usable hue
+        return fallback;
+    }
+    s = std::clamp(s, 0.55F, 0.90F);
+    l = std::clamp(l, 0.58F, 0.74F);
+    return QColor::fromHslF(h, s, l);
+}
+
+QColor GeorgiaTheme::onAccent(const QColor& accent)
+{
+    return accent.lightnessF() > 0.5 ? QColor{16, 24, 32} : QColor{255, 255, 255};
 }
 
 Backdrop* GeorgiaTheme::backdrop() const

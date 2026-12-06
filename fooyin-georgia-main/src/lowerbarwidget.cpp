@@ -8,6 +8,7 @@
 #include <core/track.h>
 #include <utils/settings/settingsmanager.h>
 
+#include <QColor>
 #include <QJsonObject>
 #include <QMouseEvent>
 #include <QPainter>
@@ -540,9 +541,10 @@ void LowerBarWidget::paintEvent(QPaintEvent* /*event*/)
 // transport row whose play/pause button is the light-blue accent.
 void LowerBarWidget::paintCompact(QPainter& p, const Metrics& m)
 {
-    const Palette& pal = m_theme->palette();
-    const bool playing = m_theme->isPlaying();
-    const Track& track = m_theme->track();
+    // On the dark backdrop the cover's own accent is often too dim; compactAccent() brightens it.
+    const QColor accent = m_theme->compactAccent();
+    const bool playing  = m_theme->isPlaying();
+    const Track& track  = m_theme->track();
 
     // * Title and artist * //
     const double titleSize  = m_theme->hdQhd4k(20, 22, 22);
@@ -592,18 +594,17 @@ void LowerBarWidget::paintCompact(QPainter& p, const Metrics& m)
 
     const double fillW = std::floor(m.seekbarW * ratio);
     if(fillW > 0) {
-        p.setBrush(QColor{255, 255, 255, 210});
+        p.setBrush(accent);
         p.drawRoundedRect(QRectF{m.seekbarX, barY, fillW, m.seekbarH}, m.seekbarH / 2, m.seekbarH / 2);
     }
-    // The handle: an accent dot, larger while dragging.
+    // The handle: an accent dot, brighter while dragging.
     const double knobR  = m.seekbarKnob / 2;
     const double knobCx = m.seekbarX + fillW;
     const double knobCy = barY + m.seekbarH / 2;
-    const QColor accent = pal.g(u"progressBarFill"_s, QColor{120, 190, 240});
     p.setPen(Qt::NoPen);
     p.setBrush(QColor{0, 0, 0, 90});
     p.drawEllipse(QPointF{knobCx, knobCy}, knobR + 1, knobR + 1);
-    p.setBrush(m_seeking ? QColor{255, 255, 255} : accent);
+    p.setBrush(m_seeking ? accent.lighter(130) : accent);
     p.drawEllipse(QPointF{knobCx, knobCy}, knobR, knobR);
 
     // * Time row: elapsed on the left, total on the right, on the seekbar line * //
@@ -672,7 +673,7 @@ void LowerBarWidget::paintCompact(QPainter& p, const Metrics& m)
                    QColor{0, 0, 0, 120});
         p.fillRect(QRectF{v.x(), v.y() + 4, std::max(0.0, fillW2 - m_theme->scale(2)),
                           v.height() - m_theme->scale(4)},
-                   pal.g(u"volumeBarFill"_s, QColor{120, 190, 240}));
+                   accent);
         p.restore();
     }
 }
@@ -685,9 +686,8 @@ void LowerBarWidget::drawCompactButton(QPainter& p, int index, const QString& ic
     if(btn.rect.isEmpty() || icon.isEmpty()) {
         return;
     }
-    const Palette& pal   = m_theme->palette();
     const bool isPlay    = index == Btn::PlayPause;
-    const QColor accent  = pal.g(u"progressBarFill"_s, QColor{120, 190, 240});
+    const QColor accent  = m_theme->compactAccent();
     const double size    = btn.rect.width();
     const QFont font     = m_theme->symbols(std::round(isPlay ? size * 0.42 : size * 0.5));
 
@@ -696,7 +696,11 @@ void LowerBarWidget::drawCompactButton(QPainter& p, int index, const QString& ic
     p.translate(btn.rect.topLeft());
 
     if(isPlay) {
-        // The big accent circle of the reference design.
+        // The big accent circle of the reference design. A soft dark ring separates it from a dark
+        // backdrop, where a dim cover accent would otherwise blend in.
+        p.setPen(Qt::NoPen);
+        p.setBrush(QColor{0, 0, 0, 90});
+        p.drawEllipse(QRectF{-1, -1, size + 2, size + 2});
         QColor fill = accent;
         if(btn.downAlpha > 0) {
             fill = fill.lighter(115);
@@ -704,7 +708,6 @@ void LowerBarWidget::drawCompactButton(QPainter& p, int index, const QString& ic
         else if(btn.hoverAlpha > 0) {
             fill = fill.lighter(108);
         }
-        p.setPen(Qt::NoPen);
         p.setBrush(fill);
         p.drawEllipse(QRectF{0, 0, size, size});
     }
@@ -715,13 +718,14 @@ void LowerBarWidget::drawCompactButton(QPainter& p, int index, const QString& ic
         p.drawEllipse(QRectF{0, 0, size, size});
     }
 
-    // Icon colour: dark on the accent circle, light elsewhere.
-    QColor iconColour = isPlay ? QColor{16, 24, 32} : QColor{236, 240, 245};
-    if(!isPlay && (btn.hoverAlpha > 0 || btn.downAlpha > 0)) {
-        iconColour = QColor{255, 255, 255};
+    // The glyph carries the accent; on the accent-filled play/pause circle it flips to a colour that
+    // reads against that fill.
+    QColor iconColour = isPlay ? GeorgiaTheme::onAccent(accent) : accent;
+    if(!isPlay && btn.downAlpha > 0) {
+        iconColour = accent.lighter(130);
     }
-    if(index == Btn::Volume && m_showVolumeBar && !isPlay) {
-        iconColour = QColor{255, 255, 255};
+    else if(!isPlay && btn.hoverAlpha > 0) {
+        iconColour = accent.lighter(115);
     }
     p.setFont(font);
     p.setPen(iconColour);
