@@ -82,7 +82,7 @@ private:
     static constexpr double CompactKnobR        = 6;   //!< handle radius, always visible
     static constexpr double CompactKnobHoverR   = 9;   //!< ... while the pointer is on the bar
     static constexpr double CompactKnobDragR    = 10;  //!< ... while dragging
-    static constexpr int CompactHoverMs         = 120; //!< handle growth animation
+    static constexpr int CompactHoverMs         = 120; //!< slider handle growth / button colour fade
     //! Transport row of the compact layout: shuffle, previous, play/pause, next. The volume slider
     //! sits to the right of the row as its own group, so the row itself is four buttons wide.
     static constexpr std::array<Btn, 4> CompactButtons{Btn::PlaybackOrder, Btn::Prev, Btn::PlayPause, Btn::Next};
@@ -92,6 +92,18 @@ private:
         int state{0}; // 0 default, 1 hovered, 2 down (Georgia ButtonState)
         int hoverAlpha{0};
         int downAlpha{0};
+        // * 6е: compact layout colour fade * //
+        //! how far the button has faded towards the hovered / pressed accent shade (0..1). The
+        //! compact layout has no hover circle behind the glyph any more, so the colour of the glyph
+        //! (and of the play/pause circle) is the whole feedback. The default layout does not use
+        //! these: it keeps the alpha timer and its own alphas.
+        double hoverProgress{0.0};
+        double downProgress{0.0};
+        //! the ButtonState the two fades are heading to (skips a restart on every pointer move)
+        int fadeState{0};
+        //! one animation per fade, so entering and leaving the button are both smooth
+        QVariantAnimation* hoverAnim{nullptr};
+        QVariantAnimation* downAnim{nullptr};
     };
     struct Metrics
     {
@@ -126,6 +138,8 @@ private:
     void paintCompact(QPainter& p, const Metrics& m);
     //! compact layout: the handle of a slider grows while the pointer is on it
     void startBarHover(QVariantAnimation* anim, double& progress, bool& state, bool on);
+    //! 6е: the compact buttons fade to their hovered / pressed accent shade (paintCompact only)
+    void startButtonFade(int index, int state);
     [[nodiscard]] double compactKnobRadius(const Metrics& m, double hover, bool dragging) const;
     [[nodiscard]] double compactSliderThickness(const Metrics& m, double hover) const;
     void drawButton(QPainter& p, int index, const QString& icon);

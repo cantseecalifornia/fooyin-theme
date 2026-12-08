@@ -43,8 +43,9 @@ const QString SymRepeatTrack{QChar{0xF2F1}};
 const QString SymShuffle{QChar{0xF074}};
 const QString SymVolume{QChar{0xF026}};
 // The compact volume glyph is a mute toggle, but Reborn-Symbols has no mute code point (U+F027,
-// VolumeDown, is not in the font: checked against its cmap), so the muted icon is the same speaker
-// with a slash drawn over it (see drawCompactButton) instead of a glyph borrowed from another font.
+// VolumeDown, is not in the font: checked against its cmap), so the muted state is shown by the
+// colour of the same speaker glyph (see drawCompactButton) rather than by a glyph borrowed from
+// another font.
 
 constexpr int HoverInStep  = 40;
 constexpr int HoverOutStep = 15;
@@ -90,6 +91,60 @@ QColor accentHover(const QColor& c, bool pressed)
         return c.darker(pressed ? 140 : 118);
     }
     return c.lighter(pressed ? 130 : 115);
+}
+
+// 6е: a fade between two colours, used by the compact buttons. QColor::lighter/darker change the HSL
+// lightness (and, on a clamp, the saturation), so the two shades of the accent are HSL neighbours:
+// the blend is done in HSL as well. Mixing the RGB channels instead would take the short way through
+// grey and the glyph would visibly lose its colour halfway through the fade.
+QColor blendColor(const QColor& from, const QColor& to, double t)
+{
+    const double k = std::clamp(t, 0.0, 1.0);
+    if(k <= 0.0) {
+        return from;
+    }
+    if(k >= 1.0) {
+        return to;
+    }
+    // getHslF works on any QColor spec, so no spec check is needed here: the helper only ever gets
+    // accents and their lighter/darker shades.
+    float h1{0.0F};
+    float s1{0.0F};
+    float l1{0.0F};
+    float a1{0.0F};
+    float h2{0.0F};
+    float s2{0.0F};
+    float l2{0.0F};
+    float a2{0.0F};
+    from.getHslF(&h1, &s1, &l1, &a1);
+    to.getHslF(&h2, &s2, &l2, &a2);
+    // Hue is a circle: take the shorter way round, otherwise a red-to-magenta fade would sweep
+    // through green.
+    double dh = static_cast<double>(h2) - static_cast<double>(h1);
+    if(dh > 0.5) {
+        dh -= 1.0;
+    }
+    else if(dh < -0.5) {
+        dh += 1.0;
+    }
+    // A hue below zero means "achromatic" (all tones of white and grey report -1). One of the two
+    // shades is like that only if the accent itself is white, and then both are: the hue offset is
+    // dropped rather than mixed towards -1.
+    const bool achromatic = h1 < 0.0F || h2 < 0.0F;
+    double h              = achromatic ? 0.0 : static_cast<double>(h1) + dh * k;
+    // The hue is a circle, so the shorter way round may take it past either end of [0, 1): wrap it
+    // back, or QColor::fromHslF would reject the value (a negative hue means "no hue" to it).
+    if(h < 0.0) {
+        h += 1.0;
+    }
+    else if(h >= 1.0) {
+        h -= 1.0;
+    }
+    const double s = s1 + (static_cast<double>(s2) - s1) * k;
+    const double l = l1 + (static_cast<double>(l2) - l1) * k;
+    const double a = a1 + (static_cast<double>(a2) - a1) * k;
+    return QColor::fromHslF(static_cast<float>(h), static_cast<float>(s), static_cast<float>(l),
+                            static_cast<float>(a));
 }
 
 // 6а: the volume slider is not linear in the player's volume. The setting is a plain amplitude
@@ -185,10 +240,13 @@ LowerBarWidget::LowerBarWidget(GeorgiaTheme* theme, QWidget* parent)
     });
     m_theme->settings()->subscribe<Settings::Core::OutputVolume>(this, [this]() {
         // A volume change from anywhere (this bar, a shortcut, another app) releases mute, so the
-        // crossed-out speaker never lies about the actual level.
+        // crossed-out speaker never lies about the actual level. Mute itself writes volume 0, which
+        // arrives here as well, but m_muted is already set by then and stays set (see toggleMute).
         if(m_theme->settings()->value<Settings::Core::OutputVolume>() > 0.0) {
             m_muted = false;
         }
+        // 6е: the slider handle is redrawn from the new volume, and the volume button's own fades are
+        // left alone, so mute and hovering over the glyph do not fight over the colour.
         update();
     });
 
@@ -222,6 +280,16 @@ LowerBarWidget::LowerBarWidget(GeorgiaTheme* theme, QWidget* parent)
     };
     makeHoverAnim(m_seekHoverAnim, m_seekHover);
     makeHoverAnim(m_volumeHoverAnim, m_volumeHover);
+
+    // 6е: the compact buttons have no hover circle behind the glyph any more (see drawCompactButton):
+    // the colour of the glyph - and of the play/pause circle - is the whole feedback. Each button
+    // carries two progress animations of its own, one for the hover shade and one for the pressed
+    // shade, so entering and leaving the button both fade smoothly, and a quick press that is already
+    // on its way out reverses from wherever it had got to instead of snapping.
+    for(auto& btn : m_buttons) {
+        makeHoverAnim(btn.hoverAnim, btn.hoverProgress);
+        makeHoverAnim(btn.downAnim, btn.downProgress);
+    }
 #ifdef GEORGIA_DEV_HOOKS // headless test hooks (cmake -DGEORGIA_DEV_HOOKS=ON)
     if(qEnvironmentVariableIsSet("GEORGIA_SNAPSHOT_VOLUME")) { // development aid for headless checks
         QTimer::singleShot(500, this, [this]() { triggerButton(Btn::Volume); });
@@ -845,8 +913,9 @@ void LowerBarWidget::paintCompact(QPainter& p, const Metrics& m)
     }
 }
 
-// Compact transport button: no circle outline, just the glyph; the play/pause button gets the
-// accent-filled circle from the reference design.
+// Compact transport button: no circle outline, no hover background - just the glyph, which fades to
+// the hovered / pressed accent shade (6е); the play/pause button gets the accent-filled circle from
+// the reference design.
 void LowerBarWidget::drawCompactButton(QPainter& p, int index, const QString& icon)
 {
     const Button& btn = m_buttons[index];
@@ -862,6 +931,12 @@ void LowerBarWidget::drawCompactButton(QPainter& p, int index, const QString& ic
     // 5г: a 30 px glyph in a 48 px hit area. The circle (play/pause) keeps the bigger glyph.
     const double glyphSize = isPlay ? size * 0.42 : m_theme->scale(CompactGlyphSize);
     const QFont font     = m_theme->symbols(std::round(glyphSize));
+    // * 6е: the colour fades * //
+    // The compact layout draws no hover circle behind the glyph any more, so these two progress values
+    // are the whole feedback. They are driven by the per-button animations (see startButtonFade); the
+    // default layout keeps its own alpha-timer values and its own drawButton().
+    const double down  = btn.downProgress;
+    const double hover = btn.hoverProgress;
 
     p.save();
     p.setRenderHint(QPainter::Antialiasing);
@@ -873,53 +948,47 @@ void LowerBarWidget::drawCompactButton(QPainter& p, int index, const QString& ic
         p.setPen(Qt::NoPen);
         p.setBrush(QColor{0, 0, 0, 90});
         p.drawEllipse(QRectF{-1, -1, size + 2, size + 2});
+        // 6е: the hovered fade carries the colour, the pressed fade layers the stronger shade on top
+        // of it. Both are read from the button itself, so the whole row (including the play/pause
+        // circle) is drawn from one pair of values.
         QColor fill = accent;
-        if(btn.downAlpha > 0) {
-            fill = accentHover(fill, true);
+        if(down > 0.0) {
+            fill = blendColor(blendColor(accent, accentHover(accent, false), hover), accentHover(accent, true), down);
         }
-        else if(btn.hoverAlpha > 0) {
-            fill = accentHover(fill, false);
+        else if(hover > 0.0) {
+            fill = blendColor(accent, accentHover(accent, false), hover);
         }
         p.setBrush(fill);
         p.drawEllipse(QRectF{0, 0, size, size});
     }
-    else if(btn.hoverAlpha > 0 || btn.downAlpha > 0) {
-        const double alpha = std::max(btn.hoverAlpha, btn.downAlpha) / 255.0;
-        p.setPen(Qt::NoPen);
-        p.setBrush(QColor{255, 255, 255, static_cast<int>(30 * alpha)});
-        p.drawEllipse(QRectF{0, 0, size, size});
-    }
+    // The transport buttons used to draw a translucent white circle behind the glyph here. It is
+    // gone (6е): the glyph itself carries the feedback, in the same way the play/pause button does,
+    // so the whole row behaves alike.
 
     // The glyph carries the accent; on the accent-filled play/pause circle it flips to a colour that
     // reads against that fill.
     QColor iconColour = isPlay ? GeorgiaTheme::onAccent(accent) : accent;
-    if(!isPlay && btn.downAlpha > 0) {
-        iconColour = accentHover(accent, true);
+    if(!isPlay && down > 0.0) {
+        iconColour = blendColor(blendColor(accent, accentHover(accent, false), hover), accentHover(accent, true), down);
     }
-    else if(!isPlay && btn.hoverAlpha > 0) {
-        iconColour = accentHover(accent, false);
+    else if(!isPlay && hover > 0.0) {
+        iconColour = blendColor(accent, accentHover(accent, false), hover);
     }
     p.setFont(font);
-    // Muted: the speaker is dimmed and gets a slash across it. U+F027 (VolumeDown) is not in
-    // Reborn-Symbols, so the crossed-out icon is drawn instead of taken from the font (a foreign code
-    // point would fall back to a system emoji font and look nothing like the rest of the row).
+    // Muted: the same speaker glyph is dimmed instead. U+F027 (VolumeDown) is not in Reborn-Symbols,
+    // so there is no crossed-out code point to switch to, and a glyph borrowed from another font would
+    // fall back to a system emoji font and look nothing like the rest of the row. The colour carries
+    // both the mute state and the hover fade: the glyph is dimmed below the accent, so hover still
+    // brightens it and mute still reads at a glance.
     QColor glyphColour = iconColour;
     if(isVolume && m_muted) {
-        glyphColour.setAlphaF(0.55F);
+        glyphColour.setAlphaF(0.45F);
     }
     p.setPen(glyphColour);
     const QRectF ink    = QFontMetricsF{font}.tightBoundingRect(icon);
     const double nudge  = icon == SymPlay ? ink.width() * 0.08 : 0.0;
     const QPointF origin{size / 2 - ink.width() / 2 - ink.left() + nudge, size / 2 - ink.height() / 2 - ink.top()};
     p.drawText(origin, icon);
-    if(isVolume && m_muted) {
-        const double r = std::max(6.0, size * 0.30);
-        QPen slash{iconColour};
-        slash.setWidthF(std::max(1.0, m_theme->scale(2)));
-        slash.setCapStyle(Qt::RoundCap);
-        p.setPen(slash);
-        p.drawLine(QPointF{size / 2 - r, size / 2 + r}, QPointF{size / 2 + r, size / 2 - r});
-    }
     p.restore();
 }
 
@@ -1037,6 +1106,20 @@ void LowerBarWidget::drawButton(QPainter& p, int index, const QString& icon)
 
 void LowerBarWidget::setButtonState(int index, int state)
 {
+    // 6е: the compact row is animated by fade progress, not by the alpha timer (which steps in rather
+    // coarse 40/255 ticks and would leave a visible jolt at the end). Routing the compact row here
+    // keeps every caller - the pointer move, the press, the release and leaveEvent - working
+    // unchanged, and the alpha timer is left to the default layout alone.
+    if(compact()) {
+        for(int i{0}; i < Btn::Count; ++i) {
+            const int newState = i == index ? state : 0;
+            if(m_buttons[i].fadeState != newState) {
+                m_buttons[i].fadeState = newState;
+                startButtonFade(i, newState);
+            }
+        }
+        return;
+    }
     for(int i{0}; i < Btn::Count; ++i) {
         const int newState = i == index ? state : 0;
         if(m_buttons[i].state != newState) {
@@ -1046,6 +1129,28 @@ void LowerBarWidget::setButtonState(int index, int state)
             }
         }
     }
+}
+
+// 6е: one fade step of the compact row. The hovered fade is the one that carries the colour away from
+// the idle accent; the pressed fade layers the stronger pressed shade on top of it. Both are animated
+// towards the wanted state from wherever they had got to, so a fast pointer that leaves the button
+// mid-flight reverses the fade instead of snapping, and pressing a button that is still fading in
+// continues from the hovered shade rather than starting over from the base colour.
+void LowerBarWidget::startButtonFade(int index, int state)
+{
+    Button& btn = m_buttons[index];
+    if(!btn.hoverAnim || !btn.downAnim) {
+        return;
+    }
+    btn.hoverAnim->stop();
+    btn.hoverAnim->setStartValue(btn.hoverProgress);
+    btn.hoverAnim->setEndValue(state == 0 ? 0.0 : 1.0);
+    btn.hoverAnim->start();
+
+    btn.downAnim->stop();
+    btn.downAnim->setStartValue(btn.downProgress);
+    btn.downAnim->setEndValue(state == 2 ? 1.0 : 0.0);
+    btn.downAnim->start();
 }
 
 void LowerBarWidget::timerEvent(QTimerEvent* event)
@@ -1165,6 +1270,8 @@ void LowerBarWidget::toggleMute()
         m_volumeBeforeMute = volumeToSlider(volume);
         m_muted            = true;
         settings->set<Settings::Core::OutputVolume>(0.0);
+        // The slider fades from where it was to the left end and the glyph picks up the muted look
+        // (the dimmed speaker in drawCompactButton), so both change together.
         update();
         return;
     }
@@ -1243,6 +1350,14 @@ void LowerBarWidget::mouseMoveEvent(QMouseEvent* event)
     const int hovered = buttonAt(pos);
     if(m_pressedButton < 0) {
         setButtonState(hovered, hovered >= 0 ? 1 : 0);
+    }
+    else if(compact()) {
+        // 6е: the pointer moved while the mouse button is still down. Either it slid off the pressed
+        // button - the fade back to the idle shade starts right here, without waiting for a release
+        // event that may be seconds away - or it came back onto it, and the pressed shade is picked
+        // up again. setButtonState() ignores a state the button is already heading to, so neither
+        // case restarts a fade on every single pointer move.
+        setButtonState(m_pressedButton, hovered == m_pressedButton ? 2 : 0);
     }
 
     // 5д: the handles grow while the pointer is on their slider. Dragging pins them instead.
@@ -1348,6 +1463,9 @@ void LowerBarWidget::mouseReleaseEvent(QMouseEvent* event)
         const int pressed = m_pressedButton;
         m_pressedButton   = -1;
         const int over    = buttonAt(pos);
+        // 6е: this call drops the pressed shade everywhere and hands the hovered shade to the button
+        // under the pointer, so the fade back starts on the release itself - it is not put off by a
+        // leaveEvent that only arrives once the pointer is somewhere else entirely.
         setButtonState(over, over >= 0 ? 1 : 0);
         if(over == pressed) {
             triggerButton(pressed);
