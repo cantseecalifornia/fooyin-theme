@@ -1110,7 +1110,7 @@ void LowerBarWidget::mouseMoveEvent(QMouseEvent* event)
     }
 
     // 5д: the handles grow while the pointer is on their slider. Dragging pins them instead.
-    if(m.compact) {
+    if(compact()) {
         const bool overSeek   = inSeekbar(pos);
         const bool overVolume = inVolumeBar(pos);
         if(!m_seeking) {
@@ -1177,7 +1177,7 @@ void LowerBarWidget::mouseReleaseEvent(QMouseEvent* event)
         m_theme->player()->seek(m_seekPreview);
         m_position = m_seekPreview;
         // The handle drops from the drag size back to the hover size, not to the idle one.
-        if(m.compact) {
+        if(compact()) {
             startBarHover(m_seekHoverAnim, m_seekHover, m_seekHovering, inSeekbar(pos));
         }
         update();
@@ -1185,7 +1185,7 @@ void LowerBarWidget::mouseReleaseEvent(QMouseEvent* event)
     }
     if(m_volumeDrag) {
         m_volumeDrag = false;
-        if(m.compact) {
+        if(compact()) {
             startBarHover(m_volumeHoverAnim, m_volumeHover, m_volumeHovering, inVolumeBar(pos));
         }
         update();
@@ -1231,7 +1231,7 @@ void LowerBarWidget::leaveEvent(QEvent* event)
     }
     // 5д: the pointer left the bar, so both handles shrink back (the last position decides nothing
     // here: leaveEvent has no position, and the pointer is outside the widget).
-    if(m.compact) {
+    if(compact()) {
         startBarHover(m_seekHoverAnim, m_seekHover, m_seekHovering, false);
         startBarHover(m_volumeHoverAnim, m_volumeHover, m_volumeHovering, false);
     }
