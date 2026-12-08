@@ -582,10 +582,16 @@ std::vector<DetailsWidget::GridRow> DetailsWidget::gridRows() const
         add(u"Year"_s, date);
     }
     else if(!date.isEmpty()) {
-        const QDate d     = QDate::fromString(date.left(10), Qt::ISODate);
-        const QString age = ageString(d);
-        add(u"Rel. Date"_s, compact ? date.left(10)
-                                    : date + (age.isEmpty() ? QString{} : u" ("_s + age + u")"_s));
+        // The compact card has a single "Year" line, so a full release date is reduced to its year;
+        // the wide grid keeps the full date with the age in brackets
+        if(compact) {
+            add(u"Year"_s, date.left(4));
+        }
+        else {
+            const QDate d     = QDate::fromString(date.left(10), Qt::ISODate);
+            const QString age = ageString(d);
+            add(u"Rel. Date"_s, date + (age.isEmpty() ? QString{} : u" ("_s + age + u")"_s));
+        }
     }
     add(u"Edition"_s, t.metaValue(u"EDITION"_s));
     QString label = joinMeta(t, u"LABEL"_s);
@@ -697,6 +703,23 @@ std::vector<DetailsWidget::GridRow> DetailsWidget::gridRows() const
     }
     add(u"Mood"_s, t.metaValue(u"MOOD"_s));
     add(u"Playing List"_s, m_theme->playingPlaylistName());
+
+    // The compact card is limited to exactly five lines (Year, Track, Genre, Codec, Data), in that
+    // order; the wide grid keeps every row above, in its original order.
+    if(compact) {
+        static const std::vector<QString> wanted{
+            u"Year"_s, u"Track"_s, u"Genre"_s, u"Codec"_s, u"Data"_s};
+        std::vector<GridRow> filtered;
+        filtered.reserve(wanted.size());
+        for(const QString& wantedLabel : wanted) {
+            const auto it = std::find_if(rows.cbegin(), rows.cend(),
+                                         [&wantedLabel](const GridRow& row) { return row.label == wantedLabel; });
+            if(it != rows.cend()) {
+                filtered.push_back(*it);
+            }
+        }
+        return filtered;
+    }
     return rows;
 }
 
@@ -777,8 +800,26 @@ void DetailsWidget::paintEvent(QPaintEvent* /*event*/)
         // rounded square cover, like the artwork page (details-ref.jpg)
         const double radius = m_theme->scale(14);
         p.setRenderHint(QPainter::Antialiasing);
+
+        // Soft shadow around the cover: a few rounded rectangles that grow outwards with decreasing
+        // opacity and a small downward offset, so the cover separates from the blurred backdrop.
+        // Drawn per frame (the cover is), after the disc, so the shadow also falls on the disc.
+        const QRectF art{m_artRect};
+        const double blur   = m_theme->scale(8);
+        const double offset = m_theme->scale(3);
+        constexpr int ShadowLayers = 6;
+        constexpr double ShadowPeak = 40.0;
+        p.setPen(Qt::NoPen);
+        for(int i{ShadowLayers}; i >= 1; --i) {
+            const double grow = blur * i / ShadowLayers;
+            const int alpha   = static_cast<int>(std::round(ShadowPeak * (ShadowLayers - i + 1) / ShadowLayers));
+            p.setBrush(QColor{0, 0, 0, alpha});
+            p.drawRoundedRect(art.adjusted(-grow, -grow + offset, grow, grow + offset),
+                              radius + grow, radius + grow);
+        }
+
         QPainterPath clip;
-        clip.addRoundedRect(QRectF{m_artRect}, radius, radius);
+        clip.addRoundedRect(art, radius, radius);
         p.save();
         p.setClipPath(clip);
         p.drawPixmap(m_artRect.topLeft(), m_scaled);
