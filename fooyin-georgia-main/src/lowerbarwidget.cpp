@@ -89,6 +89,23 @@ QColor accentHover(const QColor& c, bool pressed)
     return c.lighter(pressed ? 130 : 115);
 }
 
+// 6а: the volume slider is not linear in the player's volume. The setting is a plain amplitude
+// factor, while loudness is perceived roughly logarithmically, so a linear slider puts the
+// comfortable listening level at the very bottom (about 5% instead of the middle). A cubic curve
+// makes the middle of the slider a moderate level (about -18 dB, a common "comfortable" point)
+// while 100% stays the maximum. The inverse (cube root) places the handle, so the handle sits where
+// the slider position says even when the volume is changed from elsewhere, and it never jumps.
+double sliderToVolume(double pos)
+{
+    const double p = std::clamp(pos, 0.0, 1.0);
+    return p * p * p;
+}
+
+double volumeToSlider(double volume)
+{
+    return std::cbrt(std::clamp(volume, 0.0, 1.0));
+}
+
 // grTF.artist: $if3($meta(artist),%composer%,%performer%,%album artist%)
 QString trackArtist(const Fooyin::Track& t)
 {
@@ -301,12 +318,26 @@ LowerBarWidget::Metrics LowerBarWidget::metrics() const
 
         // * Transport row: centred on the window * //
         const int shown    = static_cast<int>(CompactButtons.size());
-        // 5г: the volume group is pinned to the right edge (glyph, then slider), the buttons are
-        // centred. On a narrow window the buttons close up first, then the slider shortens, and only
-        // then does the decorative volume glyph go. Descending that ladder stops as soon as the two
-        // groups are clear of each other, so the slider and the buttons never overlap: at 1000 px
-        // nothing moves, at 720 the buttons close up to 64 and keep the glyph, at 480 the glyph is
-        // gone and the slider is down to 70.
+        // 6а: the play/pause button sits exactly on the horizontal centre of the widget and the rest
+        // of the row is placed symmetrically around it. The row therefore no longer depends on the
+        // volume group: the group is its own block to the right of the row and cannot pull the
+        // buttons off centre.
+        int playIndex{0};
+        for(int i{0}; i < shown; ++i) {
+            if(CompactButtons[i] == Btn::PlayPause) {
+                playIndex = i;
+            }
+        }
+        // Distance from the play button centre to the right edge of the row, used by the ladder below.
+        const auto rowHalfW = [&](double step) {
+            return m.btnSize / 2 + step * static_cast<double>(shown - 1 - playIndex);
+        };
+        // 5г: the volume group is pinned to the right edge (glyph, then slider). On a narrow window
+        // the buttons close up first, then the slider shortens, and only then does the decorative
+        // volume glyph go. Descending that ladder stops as soon as the two groups are clear of each
+        // other, so the slider and the buttons never overlap. With the row centred on width() / 2
+        // (6а) its right half is narrower than before: the step only gives way below about 700 px,
+        // the slider below about 655, and at 480 the glyph is gone and the slider is down to 80.
         const double hit      = m_theme->scale(CompactHitSize);
         const double glyphGap = m_theme->scale(CompactGlyphGap);
         const double minStep  = m_theme->scale(CompactMinStep);
@@ -315,7 +346,7 @@ LowerBarWidget::Metrics LowerBarWidget::metrics() const
         double volW           = m_theme->scale(CompactVolumeW);
         bool glyphShown       = true;
         for(int attempt{0}; attempt < 24; ++attempt) {
-            const double rowR   = (ww + m.btnSize + step * (shown - 1)) * 0.5;
+            const double rowR   = ww * 0.5 + rowHalfW(step);
             const double groupW = (glyphShown ? hit + glyphGap : 0.0) + volW;
             const double groupL = ww - m_theme->scale(CompactVolumeGap) - groupW;
             // A little air between the two groups; tighter than this and they read as one row.
@@ -383,13 +414,21 @@ void LowerBarWidget::layoutButtons()
         for(auto& btn : m_buttons) {
             btn.rect = {};
         }
-        const int shown   = static_cast<int>(CompactButtons.size());
-        const double rowW = m.btnSize + m.btnStep * (shown - 1);
-        const double rowL = (width() - rowW) * 0.5;
-        const double hit  = m_theme->scale(CompactHitSize);
+        // 6а: the play/pause button is centred on the horizontal centre of the widget (width() / 2)
+        // and every other button of the row is placed symmetrically around it with the same step, so
+        // the row never shifts left whatever the volume group on the right is doing.
+        const int shown = static_cast<int>(CompactButtons.size());
+        int playIndex{0};
+        for(int i{0}; i < shown; ++i) {
+            if(CompactButtons[i] == Btn::PlayPause) {
+                playIndex = i;
+            }
+        }
+        const double centre = width() / 2;
+        const double hit    = m_theme->scale(CompactHitSize);
         int i{0};
         for(const Btn btn : CompactButtons) {
-            const double cx = rowL + m.btnSize / 2 + m.btnStep * i;
+            const double cx = centre + m.btnStep * static_cast<double>(i - playIndex);
             // The play/pause button is the big circle; the others show only a glyph, on a smaller hit
             // area, centred on the same line. Both share the button centres from metrics().
             const double box = btn == Btn::PlayPause ? m.btnSize : hit;
@@ -617,7 +656,8 @@ void LowerBarWidget::paintEvent(QPaintEvent* /*event*/)
         p.setClipRect(QRectF{v.x() - 6, 0, (v.width() + 12) * m_volumeReveal, static_cast<double>(height())});
         p.setOpacity(m_volumeReveal);
         const double volume   = std::clamp(m_theme->settings()->value<Settings::Core::OutputVolume>(), 0.0, 1.0);
-        const double fillW    = std::ceil(v.width() * volume);
+        // 6а: the bar shows the slider position, so the cubic curve is undone here too.
+        const double fillW    = std::ceil(v.width() * volumeToSlider(volume));
         const bool uhd        = m_theme->resolution() == GeorgiaTheme::Res::UHD;
         const double pTop     = uhd ? 3 : 2;
         p.fillRect(QRectF{v.x() - m_theme->scale(2), v.y() + pTop, v.width() + m_theme->scale(2), v.height()},
@@ -764,8 +804,11 @@ void LowerBarWidget::paintCompact(QPainter& p, const Metrics& m)
     // * Volume bar: always on show in the compact layout, drawn like the seekbar * //
     {
         const QRectF& v     = m.volumeBar;
-        const double volume = std::clamp(m_theme->settings()->value<Settings::Core::OutputVolume>(), 0.0, 1.0);
-        const double fillW2 = std::floor(v.width() * volume);
+        // 6а: the handle sits at the slider position, not at the plain volume, so the cubic volume
+        // curve (sliderToVolume) is undone here and the handle never jumps.
+        const double volume  = std::clamp(m_theme->settings()->value<Settings::Core::OutputVolume>(), 0.0, 1.0);
+        const double slider  = volumeToSlider(volume);
+        const double fillW2  = std::floor(v.width() * slider);
 
         // 5д: the same growth as the seekbar, driven by its own hover state.
         const double volH    = compactSliderThickness(m, m_volumeHover);
@@ -1037,8 +1080,10 @@ void LowerBarWidget::seekTo(double x)
 void LowerBarWidget::setVolumeFromX(double x)
 {
     const Metrics m = metrics();
-    const double v  = std::clamp((x - m.volumeBar.x()) / m.volumeBar.width(), 0.0, 1.0);
-    m_theme->settings()->set<Settings::Core::OutputVolume>(v);
+    const double pos = std::clamp((x - m.volumeBar.x()) / m.volumeBar.width(), 0.0, 1.0);
+    // 6а: the slider position is converted through the cubic curve, so the middle of the slider
+    // is a moderate listening level and the right end stays the maximum.
+    m_theme->settings()->set<Settings::Core::OutputVolume>(sliderToVolume(pos));
 }
 
 void LowerBarWidget::triggerButton(int index)
@@ -1121,7 +1166,12 @@ void LowerBarWidget::mouseMoveEvent(QMouseEvent* event)
         }
     }
 
-    const bool clickable = hovered >= 0 || inSeekbar(pos) || ((compact() || m_showVolumeBar) && inVolumeBar(pos));
+    // 6а: in the compact layout the volume glyph is only decoration (the slider is always on show),
+    // so the pointer keeps the ordinary arrow over it instead of the "clickable" hand. The slider
+    // band next to it stays clickable, and in the default layout the glyph is still a real button.
+    const bool overDecorativeVolume = hovered == Btn::Volume && compact();
+    const bool clickable = !overDecorativeVolume
+                       && (hovered >= 0 || inSeekbar(pos) || ((compact() || m_showVolumeBar) && inVolumeBar(pos)));
     setCursor(clickable ? Qt::PointingHandCursor : Qt::ArrowCursor);
     FyWidget::mouseMoveEvent(event);
 }
@@ -1212,8 +1262,11 @@ void LowerBarWidget::wheelEvent(QWheelEvent* event)
         return;
     }
     if(buttonAt(pos) == Btn::Volume || ((compact() || m_showVolumeBar) && inVolumeBar(pos))) {
+        // 6а: the notch moves the slider position, then the same curve maps it back to the volume,
+        // so the wheel and the handle feel the same at every level.
         const double v = m_theme->settings()->value<Settings::Core::OutputVolume>();
-        m_theme->settings()->set<Settings::Core::OutputVolume>(std::clamp(v + steps * 0.02, 0.0, 1.0));
+        m_theme->settings()->set<Settings::Core::OutputVolume>(
+            sliderToVolume(std::clamp(volumeToSlider(v) + steps * 0.02, 0.0, 1.0)));
         return;
     }
     if(inSeekbar(pos) && m_theme->isPlaying()) {
