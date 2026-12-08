@@ -18,6 +18,7 @@
 class QLineEdit;
 class QPainter;
 class QShowEvent;
+class QTimer;
 
 namespace Fooyin {
 class CoverProvider;
@@ -47,6 +48,12 @@ public:
     [[nodiscard]] QString layoutName() const override;
     void saveLayoutData(QJsonObject& layout) override;
     void loadLayoutData(const QJsonObject& layout) override;
+
+    // * 6в: the compact lower bar links into the library * //
+    //! narrow the panel to this track's artist and open its node (the grid then lists its albums)
+    void revealArtist(const Track& track);
+    //! narrow the panel to this track's album, expand it and select the track
+    void revealAlbum(const Track& track);
 
 protected:
     void paintEvent(QPaintEvent* event) override;
@@ -107,6 +114,16 @@ private:
     void rebuild();
     void flatten();
     void flattenNode(Node* node);
+    // * 6в: revealing an artist or an album in the panel * //
+    //! put `text` in the search box and rebuild once, cancelling the debounce timer's second rebuild
+    //! (that one would drop the selection the reveal has just made)
+    void applyRevealFilter(const QString& text);
+    //! the leaf node of this track, or nullptr when the current filter does not contain it
+    [[nodiscard]] Node* nodeForTrack(const Track& track) const;
+    //! open the node and every node above it, then rebuild the visible row list
+    void expandTo(Node* node);
+    //! scroll the row list so that this node is on screen
+    void scrollToRow(Node* node);
     [[nodiscard]] QStringList pathFor(const Track& track) const;
     [[nodiscard]] QString leafName(const Track& track) const;
     [[nodiscard]] int rowHeight() const;
@@ -132,6 +149,8 @@ private:
     TrackSelectionController* m_selection;
     WidgetContext* m_context;
     QLineEdit* m_search;
+    //! the search debounce timer: 6в's reveal stops it, so its rebuild cannot undo the reveal
+    QTimer* m_searchTimer{nullptr};
 
     View m_view{View::Artist};
     TrackList m_tracks;

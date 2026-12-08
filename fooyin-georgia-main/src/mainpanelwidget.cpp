@@ -6,6 +6,7 @@
 #include "biographywidget.h"
 #include "detailswidget.h"
 #include "georgiatheme.h"
+#include "librarywidget.h"
 #include "lyricswidget.h"
 #include "playlistwidget.h"
 
@@ -84,6 +85,13 @@ MainPanelWidget::MainPanelWidget(GeorgiaTheme* theme, ArtworkWidget* artwork, Pl
     m_details->setParent(this);
     setMinimumSize(400, 200);
     QObject::connect(m_theme, &GeorgiaTheme::panelChanged, this, &MainPanelWidget::updatePanels);
+    // 6в: the compact lower bar's artist line and track title switch the view to Library (the theme
+    // does that and emits panelChanged first), then ask the library panel to reveal the node there.
+    // m_library is kept as FyWidget*, so the widget is cast once here rather than at every call.
+    if(auto* libraryWidget = qobject_cast<LibraryWidget*>(m_library)) {
+        QObject::connect(m_theme, &GeorgiaTheme::libraryArtistRequested, libraryWidget, &LibraryWidget::revealArtist);
+        QObject::connect(m_theme, &GeorgiaTheme::libraryAlbumRequested, libraryWidget, &LibraryWidget::revealAlbum);
+    }
     // toggling compact mode moves the album art between the half and the whole panel
     QObject::connect(m_theme, &GeorgiaTheme::compactModeChanged, this, [this]() {
         const int half = width() / 2;

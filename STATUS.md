@@ -82,7 +82,8 @@ Playlist и Library — разные вещи, но занимают одно и
   (`src/librarywidget.cpp`, `src/librarywidget.h`) — правки внесены, **не собрано** (см. заметку ниже)
 - [x] 6б-доп. Toggle Mute на иконке динамика в компактной нижней панели
   (`src/lowerbarwidget.cpp`, `src/lowerbarwidget.h`) — правки внесены, **не собрано** (см. заметку ниже)
-- [ ] 6в Переход из Details в библиотеку по клику на исполнителя (альбомы) и на трек (треки альбома)
+- [x] 6в Переход из Details в библиотеку по клику на исполнителя (альбомы) и на трек (треки альбома)
+  — правки внесены, **не собрано** (см. заметку ниже)
 - [x] 6г Тень вокруг обложки в Details; в `ALBUM INFORMATION` только строки
   `Year, Track, Genre, Codec, Data` — правки внесены, **не собрано** (см. заметку ниже)
 - [x] 6д Вертикальная раскладка компактного Details: шапка на фиксированной позиции, карточка растёт
@@ -1526,6 +1527,161 @@ Commit и Push — за человеком (сообщение: «Task 6b extra:
 - Не проверено, не мешает ли новая подписка на `Settings::Core::OutputVolume` (сброс `m_muted`) mute
   на первом же клике: сигнал приходит и после `settings->set(0.0)`, но условие `> 0.0` его не ловит.
 
+### Задача 6в: переход из нижней панели в Library (сделано, локально не собрано)
+
+Файлы: `src/georgiatheme.h/.cpp` (состояние и сигналы), `src/librarywidget.h/.cpp` (раскрытие узлов),
+`src/mainpanelwidget.cpp` (связка), `src/lowerbarwidget.h/.cpp` (курсор и клик). Некомпактная
+раскладка не тронута: вся новая логика лежит в компактных ветках либо под проверкой
+`compactMode()`, а строки старой отрисовки не переписаны — из `paintCompact` только удалены
+четыре локальные переменные, которые переехали в `metrics()`.
+
+Человек просил «по нажатию на исполнителя переходить к списку его альбомов в библиотеке, а по
+нажатию на трек — к списку треков в альбоме» (`revisions.txt`). Задача в `STATUS.md` называлась
+«Переход из Details в библиотеку»; человек уточнил, что имеется в виду **компактная нижняя панель**,
+поэтому правки сделаны в `LowerBarWidget`, а не в `detailswidget.cpp`.
+
+1. **`GeorgiaTheme` — два метода и два сигнала.** `showArtistInLibrary(const Track&)` и
+   `showAlbumInLibrary(const Track&)` повторяют состояние, которое ставит кнопка `Library`
+   (`m_sidePanel = Library`, снимаются `m_detailsShown`, `m_lyricsShown`, `m_playlistShown`), затем
+   эмитят `panelChanged()` и, **после него**, новый сигнал `libraryArtistRequested(Track)` /
+   `libraryAlbumRequested(Track)`. Порядок важен: `panelChanged` успевает показать и разложить
+   библиотеку (`MainPanelWidget::updatePanels`), и только потом приходит запрос на раскрытие.
+   В отличие от `toggleSidePanel` методы **не** закрывают панель повторным вызовом: клик по тексту
+   всегда приводит в Library. Передаётся `Track`, а не строка имени: имена узлов библиотека строит
+   сама (`orUnknown` + `pathFor`), поэтому только она знает, какое именно имя искать.
+2. **`LibraryWidget` — публичные `revealArtist(const Track&)` и `revealAlbum(const Track&)`.**
+   Никакого нового API не выдумано: используется **существующий** поиск-фильтр (`m_search`) и
+   существующее раскрытие узлов (`Node::expanded`, `toggle`, `flatten`, `select`, `setScroll`).
+   - `applyRevealFilter(text)` — ставит текст в поле поиска и делает `rebuild()` **синхронно**.
+     Таймер поиска (250 мс) для этого стал полем `m_searchTimer` (был локальной переменной) и
+     останавливается: иначе его отложенный `rebuild()` выполнился бы после раскрытия, обнулил
+     `m_selected` и снял выделение, которое только что поставил переход.
+   - `nodeForTrack(track)` — находит лист этого трека обходом `m_root` (сверяя `Track::id()` с
+     `m_tracks`, как это делают `containsPlaying` и `buildAlbums`). Индекс трека берётся из полного
+     `m_tracks` (`reload()` кладёт туда всю библиотеку), поэтому фильтр его не сдвигает.
+   - `expandTo(node)` — выставляет `expanded` у узла и всех родителей и вызывает `flatten()`.
+   - `scrollToRow(node)` — доводит список до строки через существующий `setScroll(..., false)`
+     (анимацию при переходе не запускаем, чтобы строка была на месте сразу).
+   - `revealArtist` — фильтр по **первому** `artists()` (не по склейке `"A, B"`: строка поиска
+     ищет подстроку в haystack, а `join` дал бы ложные совпадения). Дальше ищется узел с именем
+     артиста (или `effectiveAlbumArtist()`, или `"?"` для пустого тега): сначала точное совпадение,
+     потом вхождение подстроки — это покрывает и `Artist`/`Album Artist` (имя = артист), и
+     `Album`/`Genre`/`Year`/`Label` (там первый уровень назван иначе). Узел раскрывается, и в
+     сетке альбомов список уже отфильтрован по этому исполнителю.
+   - `revealAlbum` — фильтр по названию альбома (для трека без тега альбома — по его названию),
+     затем раскрывается родитель листа (в любой из семи раскладок родитель листа — это узел
+     альбома) и выделяется сам трек через существующий `select()`.
+     **Осознанное решение:** сетка альбомов (`m_grid`) не имеет строк треков вообще — это сетка
+     альбомов, и клик по ячейке открывает Library Explorer (`emit explorerAlbumRequested`), а не
+     список треков. Поэтому при включённой сетке `revealAlbum` **на эту сессию** переключает панель
+     в древовидный вид (`m_grid = false`) и уже там раскрывает альбом и выделяет трек. Настройка
+     `Georgia/LibraryGrid` при этом **не перезаписывается** (никакого `fileSet`), так что при
+     следующем запуске сетка возвращается, и человек может переключить вид обратно вручную.
+3. **`MainPanelWidget` — связка.** В конструкторе `m_library` (он хранится как `FyWidget*`)
+   приводится через `qobject_cast<LibraryWidget*>` **один раз**, и на него подписываются
+   `libraryArtistRequested` → `revealArtist`, `libraryAlbumRequested` → `revealAlbum`. Добавлен
+   `#include "librarywidget.h"`: раньше тип в этом файле не был известен вовсе, а для
+   `qobject_cast` и взятия адреса метода полное объявление обязательно (тот же класс ошибки, что
+   `QJsonObject` в `lowerbarwidget.cpp`). Если раскладка собрана без `GeorgiaLibrary` (`m_library`
+   равен `nullptr`), `qobject_cast` вернёт `nullptr` и подписки просто не будет — падения нет.
+4. **`LowerBarWidget` — курсор.** В `metrics()` (компактная ветка) добавлены `Metrics::titleRect` и
+   `Metrics::artistRect` — те же прямоугольники, что уже считались там для `titleY`/`titleH` и
+   `artistH`. `paintCompact` теперь рисует текст в `m.titleRect`/`m.artistRect`, а не в локально
+   собранных `QRectF`, поэтому **рисование и попадание мыши считают одну и ту же геометрию**.
+   Новый `linkAt(pos)` возвращает `ArtistLink` / `TitleLink` / `NoLink`; он активен только в
+   компактном режиме и только когда `isPlaying() && track().isValid()` (иначе строки пустые).
+   В `mouseMoveEvent` `linkAt(pos) != NoLink` добавлен в условие `clickable`, поэтому над названием
+   и над исполнителем курсор — `Qt::PointingHandCursor`, а не стрелка.
+5. **`LowerBarWidget` — клик.** Порядок проверок в `mousePressEvent` не изменён: сначала кнопки,
+   потом ползунок громкости, потом сикбар, и только затем ссылки — то есть перетаскивание сикбара
+   и ползунка работает как раньше и ссылку не перехватывает. Ссылка запоминается в новом поле
+   `m_pressedLink` и открывается в `mouseReleaseEvent` **только если отпускание пришлось на ту же
+   строку** — тот же контракт «нажал и отпустил на том же», что у транспортных кнопок. В начале
+   `mousePressEvent` `m_pressedLink` сбрасывается, чтобы нажатие, у которого не было отпускания
+   (курсор ушёл за пределы виджета), не сработало позже. `openLibraryLink(link)` вызывает
+   `m_theme->showArtistInLibrary(track)` либо `showAlbumInLibrary(track)`.
+
+**Проверка include (обязательная).** Классы, использованные как полный тип, и их заголовки:
+- `QTimer` в `librarywidget.h` (поле `QTimer* m_searchTimer`) — тип используется только по
+  указателю, поэтому достаточно forward-объявления `class QTimer;`; оно добавлено. В `.cpp`
+  `#include <QTimer>` уже был (нужен для `new QTimer(this)`, `setSingleShot`, `singleShot`).
+- `QStringList` в `librarywidget.cpp` (вектор имён `names`, `<<`) — добавлен явный
+  `#include <QStringList>` (раньше приходил транзитивно).
+- `LibraryWidget` в `mainpanelwidget.cpp` (`qobject_cast`, `&LibraryWidget::revealArtist`) — добавлен
+  `#include "librarywidget.h"`. Это **новый** include в этом файле и обязательный: без полного
+  объявления `qobject_cast` к типу не компилируется.
+- `GeorgiaTheme` в `mainpanelwidget.cpp` — `#include "georgiatheme.h"` уже был.
+- `Track` в `georgiatheme.h` (параметр `const Track&`) — `#include <core/track.h>` уже был (строка 6).
+- `Track` в `lowerbarwidget.cpp` (`m_theme->track()`, передача в методы темы) — `#include <core/track.h>`
+  уже был (строка 8).
+- `QRectF` в `lowerbarwidget.h` (поля `titleRect`/`artistRect` в `Metrics`) — `#include <QRectF>` уже был.
+- `QPointF` в `lowerbarwidget.h` (`linkAt(const QPointF&)`) — приходит через `QRectF`/`fywidget.h`;
+  в `.cpp` `#include <QPointF>` уже был (им же пользуются `inSeekbar`/`inVolumeBar`).
+- `std::function` в `librarywidget.cpp` (обходы `findMatch`/`find`) — `#include <functional>` уже был.
+- `std::ranges::find`/`any_of`, `std::max`, `std::clamp` — `#include <algorithm>` уже был.
+- `uint8_t` (`enum Link : uint8_t`) — `<cstdint>` приходит транзитивно; так же объявлены `Btn` и
+  `View` в этих же файлах, которые компилируются с самого начала.
+- **Новых типов fooyin не вводилось, API не выдумывался:** использованы только существующие
+  `Track::artists/effectiveAlbumArtist/album/effectiveTitle/id`, `Node::expanded`, `flatten`,
+  `select`, `setScroll`, `rebuild` и `QWidget::setCursor`.
+
+**Локально не собрано** (правило 2). На компьютер человека ничего не устанавливалось (правило 1).
+Commit и Push — за человеком (сообщение: «Task 6v: lower bar links into the Library»).
+
+**Что НЕ проверено.**
+- Компиляция и линковка не запускались ни локально (правило 2 — сборка запрещена), ни на GitHub.
+  В частности компилятором не проверено, что `qobject_cast<LibraryWidget*>` в `mainpanelwidget.cpp`
+  разрешается так, как задумано (`LibraryWidget` наследует `FyWidget` → `QWidget`, `Q_OBJECT` есть),
+  и что `enum Link : uint8_t` с полем `m_pressedLink` компилируется.
+- **Визуально не проверено главное — сам переход.** Что Library открывается на весь экран в
+  компактном режиме — это делает существующий `updatePanels()` (проверено чтением, не сборкой).
+  Не проверено, попадает ли фильтр по имени артиста в нужный узел на реальной библиотеке человека:
+  если у трека несколько исполнителей, фильтр идёт по первому, а узел может быть назван по
+  `effectiveAlbumArtist` — поэтому имён в списке несколько, но подбор на живых тегах не смотрелся.
+- Не проверено, что `revealAlbum` при включённой сетке действительно показывает **список треков**:
+  для этого код переключает панель в дерево на текущую сессию. Если человек ожидал остаться в сетке
+  альбомов (с подсветкой нужного альбома), это ровно то поведение, которое было отвергнуто при
+  разработке; вернуть его — заменить блок `if(m_grid) { m_grid = false; ... }` на подсветку ячейки
+  `selectAlbum(i)` (арифметика для этого в коде уже есть в предыдущей версии правки).
+- Не проверено, что фильтр по названию альбома не отсекает сам трек: строка поиска ищет подстроку в
+  haystack `artists + albumArtists + album + title + genres`, поэтому название альбома там есть, но
+  на реальных данных (например, альбом с именем из одного символа) это не смотрелось.
+- Не проверено, что курсор над названием и исполнителем действительно становится «рукой»: условие
+  `linkAt(pos) != NoLink` добавлено в то же место, где раньше решался `clickable`, но на живом окне
+  это не смотрелось. Отдельно не проверено, что `linkAt` не срабатывает, когда трек не играет:
+  строки тогда пустые, и ссылка не должна подсвечиваться — это проверено чтением кода.
+- Не проверено, не мешает ли новая ссылка перетаскиванию сикбара: ссылки проверяются **после**
+  `inSeekbar`, а строки текста лежат выше строки сикбара, но на очень низкой панели прямоугольники
+  могли бы пересечься. При `CompactHeight = 186` блок текста (14 + 28 + 22) заканчивается на 64 px,
+  а сикбар стоит на `wh - 18 - 12 = 156` px — пересечения нет (проверено арифметикой).
+- Не проверено, возвращается ли сетка альбомов после перезапуска: `m_grid` читается из
+  `Georgia/LibraryGrid` в конструкторе, а `revealAlbum` его не пишет — это проверено чтением.
+- Не проверено, не «съедает» ли синхронный `rebuild()` внутри `applyRevealFilter` текст поиска:
+  `m_search->setText()` эмитит `textChanged`, таймер стартует и тут же останавливается, а `rebuild()`
+  читает текст из поля — гонки нет, но на живом окне не смотрелось.
+- Не проверено, что `m_searchTimer` не остаётся остановленным после перехода: следующий набор текста
+  снова запускает его через `textChanged`, это проверено чтением.
+
+### Задача 6в: что было до правки (для отката)
+
+`georgiatheme.h`: не было `showArtistInLibrary`/`showAlbumInLibrary`, сигналов
+`libraryArtistRequested`/`libraryAlbumRequested`.
+`georgiatheme.cpp`: не было их реализаций.
+`librarywidget.h`: не было `revealArtist`/`revealAlbum`, `applyRevealFilter`, `nodeForTrack`,
+`expandTo`, `scrollToRow`, поля `m_searchTimer`, forward-объявления `class QTimer;`.
+`librarywidget.cpp`: таймер поиска был локальной переменной `auto* searchTimer`; не было
+`#include <QStringList>` и всех перечисленных методов.
+`mainpanelwidget.cpp`: не было `#include "librarywidget.h"` и подписок на `libraryArtistRequested`/
+`libraryAlbumRequested`.
+`lowerbarwidget.h`: в `Metrics` не было `titleRect`/`artistRect`; не было `enum Link`, `linkAt`,
+`openLibraryLink`, поля `m_pressedLink`.
+`lowerbarwidget.cpp`: в компактной ветке `metrics()` не считались `textW`/`titleRect`/`artistRect`;
+`paintCompact` собирал `QRectF` для текста из локальных `textW`/`titleY`/`titleH`/`artistY`/`artistH`;
+`mouseMoveEvent` не знал про ссылки (`clickable = hovered >= 0 || inSeekbar(pos) || ...`);
+в `mousePressEvent` не было ветки ссылок и сброса `m_pressedLink`; в `mouseReleaseEvent` не было
+блока открытия ссылки.
+Откат = вернуть эти строки и удалить перечисленные методы/поля/сигналы/include.
+
 ## Карта кода
 
 **Сборка.** `CMakeLists.txt` — в `fooyin-georgia-main/` (корень CMake, не корень git). Workflow — только `.github/workflows/build.yml` **в корне репозитория** (в подпапке GitHub его не видит); для `run:` задан `defaults.run.working-directory: fooyin-georgia-main`.
@@ -1537,9 +1693,9 @@ Commit и Push — за человеком (сообщение: «Task 6b extra:
   **После фазы 2в:** в `namespace {}` перед `splitterState` лежит `RoundedCornersFilter` (только под
   `Q_OS_WIN`), он ставится фильтром событий на главное окно рядом с `FramelessWindowHint`; в
   `CMakeLists.txt` цель `georgia` линкуется с `dwmapi`. Строки ниже сдвинулись примерно на +33.
-- `georgiatheme.cpp/.h` — состояние темы. **Настройки, меняющие панели:** `m_sidePanel` (по умолчанию `Playlist`), `m_detailsShown`, `m_lyricsShown`, `libraryFullLayout`; плюс `themeKey`, `spinDiscArt`. **Сигнал `panelChanged()`** эмитится из `toggleSidePanel`, `setDetailsShown`, `setLyricsShown`, `setLyricsFullLayout`, `setLibraryFullLayout` (142–223); ещё `paletteChanged`, `coverChanged`, `trackChanged`. Методы: `handleTrackChanged`, `requestCover`, `applyCover`, `cycleAlbumArt`, `recomputeColours`, `loadFonts`. Здесь же `enum class SidePanel {Playlist, Library, Biography}`. **После 4а:** `compactAccent()` и `static onAccent()` сразу после `setCompactMode()`; include `QColor` и `algorithm` добавлены явно.
+- `georgiatheme.cpp/.h` — состояние темы. **Настройки, меняющие панели:** `m_sidePanel` (по умолчанию `Playlist`), `m_detailsShown`, `m_lyricsShown`, `libraryFullLayout`; плюс `themeKey`, `spinDiscArt`. **Сигнал `panelChanged()`** эмитится из `toggleSidePanel`, `setDetailsShown`, `setLyricsShown`, `setLyricsFullLayout`, `setLibraryFullLayout` (142–223); ещё `paletteChanged`, `coverChanged`, `trackChanged`. Методы: `handleTrackChanged`, `requestCover`, `applyCover`, `cycleAlbumArt`, `recomputeColours`, `loadFonts`. Здесь же `enum class SidePanel {Playlist, Library, Biography}`. **После 4а:** `compactAccent()` и `static onAccent()` сразу после `setCompactMode()`; include `QColor` и `algorithm` добавлены явно. **После 6в:** `showArtistInLibrary(const Track&)` и `showAlbumInLibrary(const Track&)` — те же переходы состояния, что у кнопки `Library` (снимают `m_detailsShown`/`m_lyricsShown`/`m_playlistShown`, ставят `m_sidePanel = Library`), но **без** обратного закрытия панели; после `panelChanged()` эмитят `libraryArtistRequested(Track)` / `libraryAlbumRequested(Track)`, которые `MainPanelWidget` связывает с `LibraryWidget::revealArtist`/`revealAlbum`.
 - `topmenuwidget.cpp/.h` — верхнее меню. **`m_buttons` строится в конструкторе (94–104):** `Menu`, пункты `MenuButtons`, `Options`, панельные `Details/Library/Biography/Lyrics/Rating`, `Minimize/Maximize/Close`. **После 5б:** `updatePanelButtons()` переименовывает ту же кнопку `Biography` → `Playlist` в компактном режиме (и обратно), вызывается в конструкторе и по `compactModeChanged`; `openMenu` получил ветку `"Playlist"_L1` → `setPlaylistShown(!playlistShown())`. Размеры — `layout()` (~433), отрисовка — `paintEvent` (463). **Клик меняет панель в `openMenu(index)`** (индекс по `m_buttons[i].rect.contains(pos)`, ~552, вызов из `mouseReleaseEvent`): `Details` → `setDetailsShown(!detailsShown())`, `Library`/`Biography` → `toggleSidePanel(SidePanel::…)`, `Lyrics` → `setLyricsShown(…)`, `Rating` → меню, `Menu`/`Options` → `setExpanded`/QMenu, системные → `triggerCaption`.
-- `mainpanelwidget.cpp/.h` — центр. **`updatePanels()` (134):** читает `lyricsShown()`, `sidePanel()`, `detailsShown()`, `libraryFullLayout()`; `fullLibrary = showLibrary && libraryFullLayout()` (155); обложка скрыта при `details || fullLibrary` (157); библиотека — весь `rect()` в полном режиме, иначе правая половина (159–160); в конце `placeLyrics()` и `FadeOverlay`. Подписан на `panelChanged` (85). **`resizeEvent` (281)** — раскладка обложка/плейлист: `half = width()/2`, обложка `0,0,half,height`, плейлист и биография `half,0,width-half,height`, детали и проводник — весь `rect()`, библиотека — правая половина либо весь `rect()` при `libraryFullLayout()`.
+- `mainpanelwidget.cpp/.h` — центр. **`updatePanels()` (134):** читает `lyricsShown()`, `sidePanel()`, `detailsShown()`, `libraryFullLayout()`; `fullLibrary = showLibrary && libraryFullLayout()` (155); обложка скрыта при `details || fullLibrary` (157); библиотека — весь `rect()` в полном режиме, иначе правая половина (159–160); в конце `placeLyrics()` и `FadeOverlay`. Подписан на `panelChanged` (85). **`resizeEvent` (281)** — раскладка обложка/плейлист: `half = width()/2`, обложка `0,0,half,height`, плейлист и биография `half,0,width-half,height`, детали и проводник — весь `rect()`, библиотека — правая половина либо весь `rect()` при `libraryFullLayout()`. **После 6в:** в конструкторе `m_library` приводится `qobject_cast<LibraryWidget*>` и на него подписываются `GeorgiaTheme::libraryArtistRequested`/`libraryAlbumRequested`; добавлен `#include "librarywidget.h"`.
 - `lowerbarwidget.cpp/.h` — нижняя панель, всё вручную. **Метрики:** `struct Metrics` (в `.h`) заполняется в **`metrics()` (194)**: `seekbarX/W/H/Y`, `btnSize`, `btnSpacing`, `btnY`, `volumeBar`, `edgeMargin`, `textMargin`; высота — `updateFixedHeight()` (189), `setFixedHeight(scaleI(120))`. **Кнопки:** `layoutButtons()` (223); в `paintEvent` (242) вызовы `drawButton(...)` (420–425), сама отрисовка — `drawButton` (453). Текст и seekbar — `paintEvent` (~321, ~395); перемотка — `m_seeking`, `inSeekbar`. **После фазы 2б:** значок центрируется в `drawButton`/`drawLayer` по `tightBoundingRect`; номер трека не выводится (`trackNumber` помечена `[[maybe_unused]]`); `oneLine = false`, `twoLines = true`. Номера строк ниже — до правок. **После 4а:** в `paintCompact` и `drawCompactButton` акцент берётся из `m_theme->compactAccent()` (локальная `pal` там удалена); круг play/pause получил тёмную обводку `QColor{0,0,0,90}` на 2 px больше круга. **После 4б:** в компактной ветке `metrics()` высота `volumeBar` = `m.seekbarH`, ширина `clamp(..., scale(60), scale(100))`; в `paintCompact` полоса громкости рисуется всегда (без `m_volumeReveal`), стиль сикбара + ручка `seekbarKnob*0.8`; значок динамика в компактном режиме декоративен (`decorativeVolume`); в `triggerButton`/`mouseMoveEvent`/`mousePressEvent`/`wheelEvent` вместо `m_showVolumeBar` стоит `(compact() || m_showVolumeBar)`.
   **После 5г+5д:** `CompactHeight = 186`, `CompactLayoutVersion = 2`. Компактная ветка `metrics()`
   собирает панель снизу вверх (время 24, кнопки 64, название 28, артист 22, зазоры 14/16/18, зазор
@@ -1562,6 +1718,13 @@ Commit и Push — за человеком (сообщение: «Task 6b extra:
   сохраняется в `m_volumeBeforeMute`, громкость ставится в 0, при mute рисуется перечёркнутый динамик
   (в `Reborn-Symbols` нет `U+F027`, черта рисуется `drawLine`), ручное движение ползунка и колесо
   сбрасывают `m_muted`. Раньше курсор над динамиком был `Qt::ArrowCursor`, а клик ничего не делал.
+  **После 6в:** `Metrics::titleRect`/`artistRect` считаются в компактной ветке `metrics()` (там же,
+  где `titleY`), `paintCompact` рисует название и артиста в эти прямоугольники, `linkAt(pos)` решает
+  `ArtistLink`/`TitleLink`/`NoLink` только при `compact() && isPlaying() && track().isValid()`,
+  `mouseMoveEvent` даёт над строками `Qt::PointingHandCursor`, а `mousePressEvent`/`mouseReleaseEvent`
+  открывают ссылку через `openLibraryLink()` → `m_theme->showArtistInLibrary()` /
+  `showAlbumInLibrary()` (поле `m_pressedLink` держит нажатую строку). Ссылки проверяются **после**
+  кнопок, ползунка громкости и сикбара, поэтому перетаскивание работает как раньше.
 - `lyricswidget.cpp/.h` — текст песни. **Размытие обложки — `updateBlurredCover()` (476)**, подключено к `m_theme->coverChanged` (84): обложка → 24×24, затем 12×12 → 48×48 (`SmoothTransformation`), растягивается и затемняется; результат — `m_blurred` (`QPixmap`), рисуется в `paintEvent` (~781). **После 4в:** в `paintModern` при `m_theme->compactMode()` фон рисует общий `Backdrop` (`m_theme->backdrop()->paint(p, this)`), `m_blurred` и его затемнение `0,0,0,115` в компактном режиме не используются (остались для некомпактного); белый цвет текста выбирается по `!m_blurred.isNull() || compact`; в конструкторе добавлена подписка на `Backdrop::changed`; добавлены `#include "backdropwidget.h"` и `#include <QColor>`.
 - `artworkwidget.cpp/.h` — обложка: `updateScaled()` (95), `paintEvent` (157), `resizeEvent` (66), `wheelEvent` (73), `mouseDoubleClickEvent` (83, `cycleAlbumArt`).
 - `colorengine.cpp/.h` — `Palette`, `ColorEngine`: `QJSEngine` выполняет `:/georgia/georgia-colors.js`, `compute(...)` (97) зовёт `georgiaComputeColors`. **Отсюда зависимость от Qt6Qml.dll.**
@@ -1570,7 +1733,7 @@ Commit и Push — за человеком (сообщение: «Task 6b extra:
   **После 5б:** в компактном режиме это полноэкранная страница (`MainPanelWidget` даёт ей `rect()`,
   когда `playlistShown()`), фон — общий `Backdrop`, цвета из `glassstyle.h`; играющий трек —
   `Glass::rowAccent(accent)` + боковая отметка акцентом. Макет списка не менялся.
-- `librarywidget.cpp/.h` — библиотека fooyin в оформлении Georgia. **После 4г:** в компактном режиме фон — общий `Backdrop`, цвета из `glassstyle.h`; раскраска поиска вынесена в лямбду `applySearchPalette`; `rowStripes` отключены. **После 6б:** `showEvent` отдаёт фокус полю поиска (автофокус при открытии Library), а `keyPressEvent` пробрасывает печатные символы и `Backspace`/`Delete` в поле, если фокус у панели; боковой ползунок вынесен в `scrollThumbHeight/scrollThumbTop/scrollTrack/inScrollbar/drawScrollbar`, перетаскивается в `mousePress/Move/ReleaseEvent` (`m_scrollbarDrag`, `m_scrollbarGrab`), хитбокс 16 px у правого края, бегунок виден в полосе и при перетаскивании.
+- `librarywidget.cpp/.h` — библиотека fooyin в оформлении Georgia. **После 4г:** в компактном режиме фон — общий `Backdrop`, цвета из `glassstyle.h`; раскраска поиска вынесена в лямбду `applySearchPalette`; `rowStripes` отключены. **После 6б:** `showEvent` отдаёт фокус полю поиска (автофокус при открытии Library), а `keyPressEvent` пробрасывает печатные символы и `Backspace`/`Delete` в поле, если фокус у панели; боковой ползунок вынесен в `scrollThumbHeight/scrollThumbTop/scrollTrack/inScrollbar/drawScrollbar`, перетаскивается в `mousePress/Move/ReleaseEvent` (`m_scrollbarDrag`, `m_scrollbarGrab`), хитбокс 16 px у правого края, бегунок виден в полосе и при перетаскивании. **После 6в:** публичные `revealArtist(const Track&)` и `revealAlbum(const Track&)` — переход из нижней панели. Оба работают через **существующий** поиск-фильтр (`m_search` + `rebuild`) и существующее раскрытие узлов (`expandTo` → `Node::expanded` + `flatten`), ничего нового не выдумано; `m_searchTimer` стал полем (переход его останавливает, иначе отложенный `rebuild` снял бы выделение), `nodeForTrack` ищет лист трека обходом `m_root` по `Track::id()`, `scrollToRow` доводит список через `setScroll(..., false)`. `revealAlbum` при включённой сетке альбомов на текущую сессию переключает панель в дерево (`m_grid = false`, настройка `Georgia/LibraryGrid` не перезаписывается), потому что строк треков в сетке нет.
 - `explorerwidget.cpp/.h` — панель Library Explorer (`QWidget`, не `FyWidget`). **После 4г:** в `updateColours()` при компактном режиме структура `Colours m_col` переопределяется цветами из `glassstyle.h`; фон — общий `Backdrop`.
 - `detailswidget.cpp/.h` — вкладка Details (`struct GridRow`). **После 4г:** `renderStatic` в компактном режиме рисует общий `Backdrop`, не рисует `detailsBg` и тень диска, берёт белые логотипы; подписки на `Backdrop::changed`/`compactModeChanged` идут на `invalidateStatic` (статика кэшируется). **После 5е:** в компактном режиме отдельный вертикальный макет — `struct CompactLayout` (прямоугольники + шрифты) считается в `compactLayout()`, рисуется в `renderCompact()`; `updateArt()`/`updateDiscArt()` берут `m_artRect`/`m_discRect` из него (квадратная обложка ~33% ширины, диск выступает на треть вправо); `gridRows()` в компактном режиме подменяет подписи (`Release date`, `Playing list`), убирает возраст дат и логотипы, даёт `10 / 13`; `paintEvent` скругляет обложку на 14 px; подписка на `compactModeChanged` вызывает `updateArt()`. **После 6г:** `paintEvent` перед скруглённой обложкой рисует мягкую тень — 6 слоёв `drawRoundedRect` с ростом `scale(8)*i/6`, альфой до 40 и смещением вниз `scale(3)`; `gridRows()` при `compact` возвращает ровно пять строк `Year, Track, Genre, Codec, Data` (фильтр `std::find_if` по статическому вектору `wanted`), а полная дата релиза в компактном режиме сокращается до года под подписью `Year` (`date.left(4)`). `.h` не менялся.
 - `biographywidget.cpp/.h` — биография артиста, текст по сети (`QNetworkAccessManager`). **После 4г:** в компактном режиме фон — общий `Backdrop`, текст светлый.

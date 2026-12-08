@@ -89,6 +89,11 @@ public:
     //! compact layout: the top menu's Playlist button opens the playlist as a full page over the art
     [[nodiscard]] bool playlistShown() const;
     void setPlaylistShown(bool shown);
+    //! 6в: the compact lower bar's artist line / track title was clicked, so the Library panel is
+    //! opened on it. Unlike toggleSidePanel these never close the panel again: the click always lands
+    //! on Library, and the signals below tell the library widget what to reveal there.
+    void showArtistInLibrary(const Track& track);
+    void showAlbumInLibrary(const Track& track);
 
     // grSet.spinDiscArt (persisted in fooyin.conf as Georgia/SpinDiscArt)
     [[nodiscard]] bool spinDiscArt() const;
@@ -140,6 +145,10 @@ Q_SIGNALS:
     void explorerArtistRequested(const QString& artist);
     void explorerAlbumRequested(const Fooyin::Track& track);
     void explorerNowPlayingRequested(bool album);
+    //! 6в: the Library panel must open on this artist / this track's album. Emitted after the panel
+    //! has been switched, so the library widget is visible by the time it reveals the node.
+    void libraryArtistRequested(const Fooyin::Track& track);
+    void libraryAlbumRequested(const Fooyin::Track& track);
     void spinDiscArtChanged();
     //! compact mode was turned on or off: the layout must be rebuilt
     void compactModeChanged();

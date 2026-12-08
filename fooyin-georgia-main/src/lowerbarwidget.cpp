@@ -309,6 +309,12 @@ LowerBarWidget::Metrics LowerBarWidget::metrics() const
         const double slack = std::clamp(m.btnY - m_theme->scale(CompactTitleTop) - blockH, 0.0,
                                         m_theme->scale(CompactMaxGap));
         m.titleY = std::round(m.btnY - slack - blockH);
+        // 6в: the two text rows are links into the library, so their boxes are computed here, where the
+        // column is laid out, and used both for painting (paintCompact) and for hit testing (linkAt).
+        // The full row width counts: the rows are links, and their empty tail belongs to them.
+        const double textW = std::max(0.0, ww - m.edgeMargin * 2);
+        m.titleRect        = {m.edgeMargin, m.titleY, textW, titleH};
+        m.artistRect       = {m.edgeMargin, std::round(m.titleY + titleH), textW, artistH};
 
         // The seekbar row carries the elapsed time on the left and the total on the right, so the
         // bar itself is inset between them (as in the reference design). The inset uses the widest
@@ -700,12 +706,6 @@ void LowerBarWidget::paintCompact(QPainter& p, const Metrics& m)
     const QString title  = playing ? trackTitle(track) : QString{};
     const QString artist = playing ? trackArtist(track) : QString{};
 
-    const double textW = std::max(0.0, width() - m.edgeMargin * 2);
-    const double titleY  = m.titleY;
-    const double titleH  = m_theme->scale(CompactTitleH);
-    const double artistY = std::round(titleY + titleH);
-    const double artistH = m_theme->scale(CompactArtistH);
-
     const auto drawText = [&p](const QString& text, const QFont& font, const QColor& colour, const QRectF& box,
                                Qt::Alignment align) {
         if(text.isEmpty()) {
@@ -719,9 +719,10 @@ void LowerBarWidget::paintCompact(QPainter& p, const Metrics& m)
 
     // White title and muted grey-blue artist, so both read on the darkened cover. Each line gets a
     // fixed box (CompactTitleH / CompactArtistH), so the column adds up to CompactHeight exactly.
-    drawText(title, titleFont, QColor{245, 247, 250}, QRectF{m.edgeMargin, titleY, textW, titleH}, Qt::AlignLeft);
-    drawText(artist, artistFont, QColor{168, 180, 196}, QRectF{m.edgeMargin, artistY, textW, artistH},
-             Qt::AlignLeft);
+    // 6в: the boxes come from metrics(), which is also what linkAt() tests, so what is drawn as a link
+    // is exactly what answers to the pointer.
+    drawText(title, titleFont, QColor{245, 247, 250}, m.titleRect, Qt::AlignLeft);
+    drawText(artist, artistFont, QColor{168, 180, 196}, m.artistRect, Qt::AlignLeft);
 
     // * Time row: a slider with an always-visible handle, elapsed on the left, total on the right * //
     const uint64_t length = track.duration();
@@ -925,6 +926,39 @@ void LowerBarWidget::drawCompactButton(QPainter& p, int index, const QString& ic
 bool LowerBarWidget::compact() const
 {
     return m_theme->compactMode();
+}
+
+// 6в: which text row of the compact bar the pointer is on. The rows are only links while a track is
+// active (the bar shows nothing there otherwise), and only in the compact layout, which is the only
+// one that draws them as a column. The boxes come from metrics(), the same ones paintCompact uses.
+LowerBarWidget::Link LowerBarWidget::linkAt(const QPointF& pos) const
+{
+    if(!compact() || !m_theme->isPlaying() || !m_theme->track().isValid()) {
+        return NoLink;
+    }
+    const Metrics m = metrics();
+    if(m.artistRect.contains(pos)) {
+        return ArtistLink;
+    }
+    if(m.titleRect.contains(pos)) {
+        return TitleLink;
+    }
+    return NoLink;
+}
+
+// 6в: the artist line / the track title switched the view to the Library page. The theme owns that
+// state (it also closes Details, Lyrics and the compact playlist page), so the click only has to ask
+// it; the library widget then reveals the artist or the album through libraryArtistRequested /
+// libraryAlbumRequested, which MainPanelWidget has wired to it.
+void LowerBarWidget::openLibraryLink(Link link)
+{
+    const Track& track = m_theme->track();
+    if(link == ArtistLink) {
+        m_theme->showArtistInLibrary(track);
+    }
+    else if(link == TitleLink) {
+        m_theme->showAlbumInLibrary(track);
+    }
 }
 
 // 5д: the pointer entered or left a slider. The handle grows to its hover size over CompactHoverMs;
@@ -1226,7 +1260,10 @@ void LowerBarWidget::mouseMoveEvent(QMouseEvent* event)
     // The volume glyph is a real button in both layouts (mute toggle in the compact one, the bar
     // slide-out in the default one), so it gets the "clickable" hand from the hovered check below.
     // The slider band next to it stays clickable as well.
-    const bool clickable = hovered >= 0 || inSeekbar(pos) || ((compact() || m_showVolumeBar) && inVolumeBar(pos));
+    // 6в: the title and artist rows of the compact bar are links into the library, so they get the
+    // same hand cursor (only while a track is active: they are empty otherwise).
+    const bool clickable = hovered >= 0 || linkAt(pos) != NoLink || inSeekbar(pos)
+                        || ((compact() || m_showVolumeBar) && inVolumeBar(pos));
     setCursor(clickable ? Qt::PointingHandCursor : Qt::ArrowCursor);
     FyWidget::mouseMoveEvent(event);
 }
@@ -1237,6 +1274,9 @@ void LowerBarWidget::mousePressEvent(QMouseEvent* event)
         FyWidget::mousePressEvent(event);
         return;
     }
+    // A new press always replaces the pending one: a link press whose release never arrived (the
+    // pointer left the widget) must not open on a later release over the same row.
+    m_pressedLink = NoLink;
     const QPointF pos = event->position();
     const int btn     = buttonAt(pos);
     if(btn >= 0) {
@@ -1255,6 +1295,14 @@ void LowerBarWidget::mousePressEvent(QMouseEvent* event)
         m_seeking = true;
         startBarHover(m_seekHoverAnim, m_seekHover, m_seekHovering, false);
         seekTo(pos.x());
+        return;
+    }
+
+    // 6в: the artist line and the track title are links into the library. The link opens on release,
+    // over the same row, so a press that slides away or turns into a drag does nothing - the same
+    // press-and-release contract the transport buttons use.
+    if(const Link link = linkAt(pos); link != NoLink) {
+        m_pressedLink = link;
         return;
     }
 
@@ -1303,6 +1351,15 @@ void LowerBarWidget::mouseReleaseEvent(QMouseEvent* event)
         setButtonState(over, over >= 0 ? 1 : 0);
         if(over == pressed) {
             triggerButton(pressed);
+        }
+        return;
+    }
+    // 6в: the link opens only when the release lands on the row the press did.
+    if(m_pressedLink != NoLink) {
+        const Link pressed = m_pressedLink;
+        m_pressedLink      = NoLink;
+        if(linkAt(pos) == pressed) {
+            openLibraryLink(pressed);
         }
         return;
     }

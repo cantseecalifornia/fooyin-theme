@@ -218,6 +218,38 @@ bool GeorgiaTheme::playlistShown() const
     return m_playlistShown;
 }
 
+// 6в: the compact lower bar's artist line and track title are links into the Library. Both switch the
+// active view to the Library page (in the compact layout that is the full-window Library) and then ask
+// the library widget to reveal what was clicked. Unlike toggleSidePanel they never toggle the panel
+// off: a click always lands on Library. The state change is the one Buttons.topLibrary makes.
+// The whole track is passed on rather than a name: the library builds its node names itself (through
+// orUnknown and pathFor), so it is the only place that knows exactly which text to look for.
+void GeorgiaTheme::showArtistInLibrary(const Track& track)
+{
+    if(!track.isValid()) {
+        return;
+    }
+    m_sidePanel     = SidePanel::Library;
+    m_detailsShown  = false;
+    m_lyricsShown   = false;
+    m_playlistShown = false;
+    emit panelChanged();
+    emit libraryArtistRequested(track);
+}
+
+void GeorgiaTheme::showAlbumInLibrary(const Track& track)
+{
+    if(!track.isValid()) {
+        return;
+    }
+    m_sidePanel     = SidePanel::Library;
+    m_detailsShown  = false;
+    m_lyricsShown   = false;
+    m_playlistShown = false;
+    emit panelChanged();
+    emit libraryAlbumRequested(track);
+}
+
 // Compact layout: the top menu's Playlist button (it replaces Biography there) opens the playlist as
 // a full page instead of the album art. It closes the other panel pages, and they close it.
 void GeorgiaTheme::setPlaylistShown(bool shown)

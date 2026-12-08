@@ -30,6 +30,7 @@
 #include <QPointF>
 #include <QRegularExpression>
 #include <QShowEvent>
+#include <QStringList>
 #include <QTimer>
 
 #include <algorithm>
@@ -72,11 +73,13 @@ LibraryWidget::LibraryWidget(GeorgiaTheme* theme, MusicLibrary* library, TrackSe
     // work straight away. While it has the focus the browsing keys (arrows, Enter, Escape) still have
     // to reach the list, so its events are filtered below.
     m_search->installEventFilter(this);
-    auto* searchTimer = new QTimer(this);
-    searchTimer->setSingleShot(true);
-    searchTimer->setInterval(250);
-    QObject::connect(m_search, &QLineEdit::textChanged, searchTimer, qOverload<>(&QTimer::start));
-    QObject::connect(searchTimer, &QTimer::timeout, this, &LibraryWidget::rebuild);
+    // 6в: the timer is a member, because revealing an artist or an album has to stop it: its pending
+    // rebuild would otherwise run after the reveal and drop the node that was just selected.
+    m_searchTimer = new QTimer(this);
+    m_searchTimer->setSingleShot(true);
+    m_searchTimer->setInterval(250);
+    QObject::connect(m_search, &QLineEdit::textChanged, m_searchTimer, qOverload<>(&QTimer::start));
+    QObject::connect(m_searchTimer, &QTimer::timeout, this, &LibraryWidget::rebuild);
 
     m_scrollAnim = new QVariantAnimation(this);
     m_scrollAnim->setDuration(300);
@@ -153,6 +156,188 @@ void LibraryWidget::loadLayoutData(const QJsonObject& layout)
 {
     m_view = static_cast<View>(std::clamp(layout.value("View"_L1).toInt(0), 0, 6));
     rebuild();
+}
+
+// * 6в: the compact lower bar links into the library * //
+// Putting text in the search box is the panel's own filter, so a reveal is "type the artist / the
+// album into the search box and open the node": the album grid then holds exactly the matching
+// albums and the tree holds the matching nodes. The search box's debounce timer is stopped and the
+// rebuild is done right here, because a rebuild that ran afterwards would clear m_selected and drop
+// the row the reveal has just selected.
+void LibraryWidget::applyRevealFilter(const QString& text)
+{
+    if(m_searchTimer) {
+        m_searchTimer->stop();
+    }
+    if(m_search->text() == text) {
+        rebuild(); // the text did not change, so textChanged will not fire: rebuild by hand
+        return;
+    }
+    m_search->setText(text); // this restarts the timer through textChanged ...
+    if(m_searchTimer) {
+        m_searchTimer->stop(); // ... so it is stopped again before the synchronous rebuild below
+    }
+    rebuild();
+}
+
+// The leaf node of this track, or nullptr when the current filter does not contain it. m_tracks holds
+// the whole library (reload), while the filter only leaves out nodes, so the index stays valid.
+LibraryWidget::Node* LibraryWidget::nodeForTrack(const Track& track) const
+{
+    if(!m_root || !track.isValid()) {
+        return nullptr;
+    }
+    int index{-1};
+    for(int i{0}; i < static_cast<int>(m_tracks.size()); ++i) {
+        if(m_tracks[i].id() == track.id()) {
+            index = i;
+            break;
+        }
+    }
+    if(index < 0) {
+        return nullptr;
+    }
+    std::function<Node*(Node*)> find = [&](Node* node) -> Node* {
+        if(node->leaf) {
+            return std::ranges::find(node->tracks, index) != node->tracks.end() ? node : nullptr;
+        }
+        for(auto& child : node->children) {
+            if(Node* hit = find(child.get()); hit) {
+                return hit;
+            }
+        }
+        return nullptr;
+    };
+    return find(m_root.get());
+}
+
+// Open the node and every node above it, then rebuild the visible row list.
+void LibraryWidget::expandTo(Node* node)
+{
+    for(Node* n = node; n; n = n->parent) {
+        n->expanded = true;
+    }
+    flatten();
+}
+
+// Bring a row of the tree list on screen (the tree list, not the grid: the grid scrolls by cells).
+void LibraryWidget::scrollToRow(Node* node)
+{
+    if(!node) {
+        return;
+    }
+    const auto it = std::ranges::find(m_rows, node);
+    if(it == m_rows.end()) {
+        return;
+    }
+    const int index    = static_cast<int>(std::distance(m_rows.begin(), it));
+    const double viewH = height() - searchHeight();
+    const double y     = index * rowHeight();
+    if(y < m_scroll) {
+        setScroll(y, false);
+    }
+    else if(y + rowHeight() > m_scroll + viewH) {
+        setScroll(y + rowHeight() - viewH, false);
+    }
+}
+
+// 6в: the artist line of the compact lower bar. The lower bar shows the track's artists, but the panel
+// may group by album artist, so both names are tried: the filter uses the first artist (it is a
+// substring of the search haystack, unlike the joined "A, B" display string) and every node carrying
+// either name is expanded, which is what lists the artist's albums in the tree.
+void LibraryWidget::revealArtist(const Track& track)
+{
+    if(!track.isValid()) {
+        return;
+    }
+    const QString shown  = track.artists().isEmpty() ? QString{} : track.artists().front().trimmed();
+    const QString album  = track.effectiveAlbumArtist().trimmed();
+    const QString filter = !shown.isEmpty() ? shown : album;
+    if(filter.isEmpty()) {
+        return;
+    }
+    applyRevealFilter(filter);
+
+    QStringList names;
+    if(!shown.isEmpty()) {
+        names << shown << orUnknown(shown);
+    }
+    else {
+        // The lower bar falls back to the album artist when a track has no artist tag, and the Artist
+        // view files such a track under "?" (orUnknown): that node is the one to open then.
+        names << orUnknown(QString{});
+    }
+    if(!album.isEmpty()) {
+        names << album << orUnknown(album);
+    }
+    // Prefer a node named exactly like the artist (the Artist / Album Artist views). The other views
+    // name their first level differently ("Album - Artist", a genre, a year, a label), so as a fallback
+    // the first node whose name merely contains the artist is opened instead; failing both, the filter
+    // alone still narrows the panel to this artist.
+    Node* exact{nullptr};
+    Node* partial{nullptr};
+    std::function<void(Node*)> findMatch = [&](Node* node) {
+        if(!node->leaf) {
+            for(const QString& name : names) {
+                if(node->name.compare(name, Qt::CaseInsensitive) == 0 && !exact) {
+                    exact = node;
+                }
+                else if(!partial && node->name.contains(name, Qt::CaseInsensitive)) {
+                    partial = node;
+                }
+            }
+        }
+        for(auto& child : node->children) {
+            findMatch(child.get());
+        }
+    };
+    if(m_root) {
+        findMatch(m_root.get());
+    }
+    if(Node* first = exact ? exact : partial) {
+        expandTo(first);
+        if(!m_grid) {
+            scrollToRow(first);
+        }
+    }
+    if(m_grid) {
+        setScroll(0, false); // the grid starts with the first of the artist's albums
+    }
+    update();
+}
+
+// 6в: the track title of the compact lower bar. The search box is set to the album name, so the panel
+// narrows to that album; the album's node is then opened and the track's own row is selected and
+// scrolled to - that is the album's track list with the current track highlighted.
+// The album grid has no per-track rows at all (it is a grid of albums, and clicking one opens the
+// Library Explorer), so the only view that can show an album's track list is the tree: the reveal
+// switches to it for this session when the grid is on. The saved preference is deliberately left
+// alone, so the grid comes back on the next start; switching back by hand also still works.
+void LibraryWidget::revealAlbum(const Track& track)
+{
+    if(!track.isValid()) {
+        return;
+    }
+    // An untagged album cannot be filtered for, so the track's own title is used: the panel still
+    // narrows to this track and its node is still found below.
+    const QString album  = track.album().trimmed();
+    const QString filter = !album.isEmpty() ? album : track.effectiveTitle().trimmed();
+    if(filter.isEmpty()) {
+        return;
+    }
+    applyRevealFilter(filter);
+
+    // Open the album node (the leaf's parent in every view), so its track rows are in the row list.
+    Node* leaf = nodeForTrack(track);
+    if(leaf) {
+        if(m_grid) {
+            m_grid = false; // the track list only exists in the tree; the setting itself is untouched
+        }
+        expandTo(leaf->parent); // opens the album and rebuilds the row list in the current view
+        select(leaf);           // marks the row and hands the track to fooyin's selection
+        scrollToRow(leaf);
+    }
+    update();
 }
 
 // row.h = CalcTextHeight + SCALE(verticalPad 5)

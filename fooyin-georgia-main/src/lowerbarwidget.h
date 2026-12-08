@@ -110,6 +110,9 @@ private:
         bool compact{false};
         double seekbarKnob{0};
         double titleY{0};
+        //! 6в: the title and artist rows are links into the Library; these are their hit boxes
+        QRectF titleRect;
+        QRectF artistRect;
         //! compact layout: the transport row is centred on the window, the volume group on the right
         double btnStep{0};
         QRectF volumeGlyph;
@@ -139,9 +142,23 @@ private:
     [[nodiscard]] QString timeText() const;
     [[nodiscard]] bool compact() const;
 
+    // * 6в: the compact bar's title and artist are links into the Library * //
+    enum Link : uint8_t
+    {
+        NoLink = 0,
+        ArtistLink, //!< the artist row: the Library opens on this artist's albums
+        TitleLink,  //!< the title row: the Library opens on the current track's album
+    };
+    //! which of the two text rows the pointer is on (only when there is an active track)
+    [[nodiscard]] Link linkAt(const QPointF& pos) const;
+    //! switch to the Library page and ask it to reveal the artist / the album of the current track
+    void openLibraryLink(Link link);
+
     GeorgiaTheme* m_theme;
     std::array<Button, Btn::Count> m_buttons;
     int m_pressedButton{-1};
+    //! 6в: the text row the press landed on; the link opens on release, over the same row
+    Link m_pressedLink{NoLink};
     QBasicTimer m_alphaTimer;
     bool m_seeking{false};
     bool m_volumeDrag{false};
