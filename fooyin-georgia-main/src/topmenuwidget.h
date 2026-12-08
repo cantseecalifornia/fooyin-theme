@@ -66,6 +66,8 @@ private:
     void layoutButtons();
     //! compact layout: relabels the Biography slot as Playlist (and back)
     void updatePanelButtons();
+    //! compact layout: Rating is left out of the top menu (not laid out, not clickable)
+    [[nodiscard]] bool panelButtonHidden(const QString& key) const;
     [[nodiscard]] Qt::Edges edgesAt(const QPoint& globalPos) const;
     void triggerCaption(const QString& key);
     void setExpanded(bool expanded);

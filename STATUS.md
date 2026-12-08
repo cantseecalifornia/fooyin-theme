@@ -39,8 +39,10 @@ Playlist и Library — разные вещи, но занимают одно и
 узким и высоким (930 x 1150, но не выше текущей высоты). Флаг `Georgia/CompactWindowApplied` в
 `fooyin.conf` не даёт переопределить размер, выставленный человеком руками.
 
-Верхняя навигация: **не меняется.** Таблетку `Now Playing / Library` не делаем (решение человека),
-кнопки `Menu, Details, Library, Biography, Lyrics, Rating` и системные остаются как есть.
+Верхняя навигация: **не меняется** (таблетку `Now Playing / Library` не делаем — решение человека),
+кроме компактного режима: там кнопка `Rating` убрана (по просьбе человека, правка после 6в), а
+`Biography` показывает `Playlist` (задача 5б). Системные кнопки остаются как есть, а при выключенном
+компактном режиме возвращаются `Menu, Details, Library, Biography, Lyrics, Rating` — весь старый вид.
 
 ## Фазы
 - [x] 0 Разведка
@@ -1682,6 +1684,69 @@ Commit и Push — за человеком (сообщение: «Task 6v: lower
 блока открытия ссылки.
 Откат = вернуть эти строки и удалить перечисленные методы/поля/сигналы/include.
 
+### Правка после 6в: в компактном режиме кнопка Rating убрана из верхней панели
+
+Правки только в `src/topmenuwidget.cpp` и `src/topmenuwidget.h` (+19/−3). Другие разделы не тронуты,
+старое поведение сохранено (правило 6): при выключенном компактном режиме кнопка `Rating` остаётся
+на месте как раньше.
+
+1. **`topmenuwidget.cpp`, анонимное пространство имён:** добавлена константа `RatingKey{u"Rating"_s}`;
+   список панельных кнопок в конструкторе теперь использует её (состав списка не изменился).
+2. **Новый приватный метод `panelButtonHidden(const QString& key) const`** (объявлен в `.h` рядом с
+   `updatePanelButtons()`) возвращает `m_theme->compactMode() && key == RatingKey`. Это единственное
+   место, где решается судьба кнопки, поэтому и раскладка, и попадание курсора смотрят на одно и то же
+   условие.
+3. **`layoutButtons()`:** кнопка исключена из суммы ширин `total` (`isPanel(btn) && !panelButtonHidden(btn.key)`),
+   а в цикле расстановки ей присваивается пустой `QRectF{}` и `continue`, то есть `panelX` для
+   остальных кнопок не сдвигается. Так как `total` теперь считается без `Rating`,
+   `centredX = std::round((width() - total) / 2)` центрирует ряд `Details, Library, Playlist, Lyrics`
+   без пустого зазора справа от `Lyrics` (зазор слева равен зазору справа).
+4. **Пустой прямоугольник — это штатный признак «скрыта» в этом виджете:** `paintEvent` пропускает
+   кнопки с `rect.isEmpty()`, а `buttonAt()` не может сработать на пустом прямоугольнике. Через
+   `buttonAt` идут наведение, клик, правый клик и перетаскивание, поэтому кнопка не рисуется и не
+   кликается.
+5. **`openMenu()` не тронут:** ветка `btn.key == "Rating"_L1` → `openRatingMenu(...)` осталась на месте,
+   как и сам `openRatingMenu()`. `updatePanelButtons()` (Biography → Playlist) тоже не тронут.
+6. **Переключение режима на лету** уже обеспечено существующей подпиской в конструкторе: на
+   `compactModeChanged` вызываются `updatePanelButtons()` и `update()`, а `layoutButtons()` вызывается
+   из каждого `paintEvent`.
+
+**Проверка include (обязательная).** Классы, использованные как полный тип:
+- `QString` (`panelButtonHidden(const QString&)`, `key == RatingKey`) — приходит через `topmenuwidget.h`
+  → `<gui/fywidget.h>`; в этом же заголовке выше объявлены `QString name() const` / `layoutName()`,
+  то есть тип там полный. В `.cpp` `QString` уже использовался в анонимном пространстве имён
+  (`const QString Hamburger`). Новый include не нужен.
+- `GeorgiaTheme` (`m_theme->compactMode()`) — `#include "georgiatheme.h"` уже был (строка 4).
+- `QRectF` (`m_buttons[i].rect = {}`) — поле `Button::rect` и весь `layoutButtons()` уже работают с
+  `QRectF` (`QRectF{mx, y, ...}`), тип приходит так же, как раньше. Новый include не нужен.
+- `size_t` — уже используется в существующих циклах `for(size_t i{0}; ...)`, приходит через
+  `<vector>` из заголовка.
+- Новых типов fooyin не вводилось, API не выдумывался: использован только существующий
+  `GeorgiaTheme::compactMode()`.
+
+**Локально не собрано** (правило 2). На компьютер человека ничего не устанавливалось (правило 1).
+Commit и Push — за человеком (сообщение: «Compact mode: hide the Rating button in the top menu»).
+
+**Что НЕ проверено.**
+- Компиляция и линковка не запускались ни локально (правило 2), ни на GitHub. В частности
+  компилятором не проверено `m_buttons[i].rect = {};`: ожидается value-initialization `QRectF`;
+  в этом же файле уже есть такие присваивания (`btn.rect = {};` в блоке обрезки по правому краю).
+- Визуально не проверено главное: что ряд из четырёх кнопок стоит по центру и что справа от `Lyrics`
+  нет пустого зазора; что на очень узком окне (когда `centredX <= x`) ряд по-прежнему прижат влево,
+  как было.
+- Не проверено поведение при выключенном компактном режиме: по чтению кода `panelButtonHidden()`
+  вернёт `false`, и кнопка `Rating` займёт прежнее место в том же центрированном ряду.
+- Не проверено переключение на лету: `setCompactMode()` эмитит `compactModeChanged` только при реальном
+  изменении значения (то же замечание было в заметке 5б); `layoutButtons()` вызывается из `paintEvent`,
+  поэтому при следующей перерисовке раскладка обязана пересчитаться.
+
+**Что было до правки (для отката).**
+`topmenuwidget.h`: не было объявления `panelButtonHidden`.
+`topmenuwidget.cpp`: не было константы `RatingKey`; в списке панельных кнопок стоял литерал
+`u"Rating"_s`; в `layoutButtons()` сумма ширин считалась по всем `isPanel(btn)` без исключений, а
+расстановка была безусловной (`m_buttons[i].rect = {panelX, y, size.width(), size.height()};`).
+Откат = вернуть эти строки и удалить `panelButtonHidden` из обоих файлов.
+
 ## Карта кода
 
 **Сборка.** `CMakeLists.txt` — в `fooyin-georgia-main/` (корень CMake, не корень git). Workflow — только `.github/workflows/build.yml` **в корне репозитория** (в подпапке GitHub его не видит); для `run:` задан `defaults.run.working-directory: fooyin-georgia-main`.
@@ -1694,7 +1759,7 @@ Commit и Push — за человеком (сообщение: «Task 6v: lower
   `Q_OS_WIN`), он ставится фильтром событий на главное окно рядом с `FramelessWindowHint`; в
   `CMakeLists.txt` цель `georgia` линкуется с `dwmapi`. Строки ниже сдвинулись примерно на +33.
 - `georgiatheme.cpp/.h` — состояние темы. **Настройки, меняющие панели:** `m_sidePanel` (по умолчанию `Playlist`), `m_detailsShown`, `m_lyricsShown`, `libraryFullLayout`; плюс `themeKey`, `spinDiscArt`. **Сигнал `panelChanged()`** эмитится из `toggleSidePanel`, `setDetailsShown`, `setLyricsShown`, `setLyricsFullLayout`, `setLibraryFullLayout` (142–223); ещё `paletteChanged`, `coverChanged`, `trackChanged`. Методы: `handleTrackChanged`, `requestCover`, `applyCover`, `cycleAlbumArt`, `recomputeColours`, `loadFonts`. Здесь же `enum class SidePanel {Playlist, Library, Biography}`. **После 4а:** `compactAccent()` и `static onAccent()` сразу после `setCompactMode()`; include `QColor` и `algorithm` добавлены явно. **После 6в:** `showArtistInLibrary(const Track&)` и `showAlbumInLibrary(const Track&)` — те же переходы состояния, что у кнопки `Library` (снимают `m_detailsShown`/`m_lyricsShown`/`m_playlistShown`, ставят `m_sidePanel = Library`), но **без** обратного закрытия панели; после `panelChanged()` эмитят `libraryArtistRequested(Track)` / `libraryAlbumRequested(Track)`, которые `MainPanelWidget` связывает с `LibraryWidget::revealArtist`/`revealAlbum`.
-- `topmenuwidget.cpp/.h` — верхнее меню. **`m_buttons` строится в конструкторе (94–104):** `Menu`, пункты `MenuButtons`, `Options`, панельные `Details/Library/Biography/Lyrics/Rating`, `Minimize/Maximize/Close`. **После 5б:** `updatePanelButtons()` переименовывает ту же кнопку `Biography` → `Playlist` в компактном режиме (и обратно), вызывается в конструкторе и по `compactModeChanged`; `openMenu` получил ветку `"Playlist"_L1` → `setPlaylistShown(!playlistShown())`. Размеры — `layout()` (~433), отрисовка — `paintEvent` (463). **Клик меняет панель в `openMenu(index)`** (индекс по `m_buttons[i].rect.contains(pos)`, ~552, вызов из `mouseReleaseEvent`): `Details` → `setDetailsShown(!detailsShown())`, `Library`/`Biography` → `toggleSidePanel(SidePanel::…)`, `Lyrics` → `setLyricsShown(…)`, `Rating` → меню, `Menu`/`Options` → `setExpanded`/QMenu, системные → `triggerCaption`.
+- `topmenuwidget.cpp/.h` — верхнее меню. **`m_buttons` строится в конструкторе (94–104):** `Menu`, пункты `MenuButtons`, `Options`, панельные `Details/Library/Biography/Lyrics/Rating`, `Minimize/Maximize/Close`. **После 5б:** `updatePanelButtons()` переименовывает ту же кнопку `Biography` → `Playlist` в компактном режиме (и обратно), вызывается в конструкторе и по `compactModeChanged`; `openMenu` получил ветку `"Playlist"_L1` → `setPlaylistShown(!playlistShown())`. **После правки «Rating в компактном режиме»:** `panelButtonHidden(key)` = `compactMode() && key == RatingKey`; в `layoutButtons()` скрытая кнопка не входит в `total` и получает пустой `QRectF` (остальные не сдвигаются), поэтому ряд `Details/Library/Playlist/Lyrics` центрируется без зазора справа. Ветка `Rating` в `openMenu()` не тронута. Размеры — `layout()` (~433), отрисовка — `paintEvent` (463). **Клик меняет панель в `openMenu(index)`** (индекс по `m_buttons[i].rect.contains(pos)`, ~552, вызов из `mouseReleaseEvent`): `Details` → `setDetailsShown(!detailsShown())`, `Library`/`Biography` → `toggleSidePanel(SidePanel::…)`, `Lyrics` → `setLyricsShown(…)`, `Rating` → меню, `Menu`/`Options` → `setExpanded`/QMenu, системные → `triggerCaption`.
 - `mainpanelwidget.cpp/.h` — центр. **`updatePanels()` (134):** читает `lyricsShown()`, `sidePanel()`, `detailsShown()`, `libraryFullLayout()`; `fullLibrary = showLibrary && libraryFullLayout()` (155); обложка скрыта при `details || fullLibrary` (157); библиотека — весь `rect()` в полном режиме, иначе правая половина (159–160); в конце `placeLyrics()` и `FadeOverlay`. Подписан на `panelChanged` (85). **`resizeEvent` (281)** — раскладка обложка/плейлист: `half = width()/2`, обложка `0,0,half,height`, плейлист и биография `half,0,width-half,height`, детали и проводник — весь `rect()`, библиотека — правая половина либо весь `rect()` при `libraryFullLayout()`. **После 6в:** в конструкторе `m_library` приводится `qobject_cast<LibraryWidget*>` и на него подписываются `GeorgiaTheme::libraryArtistRequested`/`libraryAlbumRequested`; добавлен `#include "librarywidget.h"`.
 - `lowerbarwidget.cpp/.h` — нижняя панель, всё вручную. **Метрики:** `struct Metrics` (в `.h`) заполняется в **`metrics()` (194)**: `seekbarX/W/H/Y`, `btnSize`, `btnSpacing`, `btnY`, `volumeBar`, `edgeMargin`, `textMargin`; высота — `updateFixedHeight()` (189), `setFixedHeight(scaleI(120))`. **Кнопки:** `layoutButtons()` (223); в `paintEvent` (242) вызовы `drawButton(...)` (420–425), сама отрисовка — `drawButton` (453). Текст и seekbar — `paintEvent` (~321, ~395); перемотка — `m_seeking`, `inSeekbar`. **После фазы 2б:** значок центрируется в `drawButton`/`drawLayer` по `tightBoundingRect`; номер трека не выводится (`trackNumber` помечена `[[maybe_unused]]`); `oneLine = false`, `twoLines = true`. Номера строк ниже — до правок. **После 4а:** в `paintCompact` и `drawCompactButton` акцент берётся из `m_theme->compactAccent()` (локальная `pal` там удалена); круг play/pause получил тёмную обводку `QColor{0,0,0,90}` на 2 px больше круга. **После 4б:** в компактной ветке `metrics()` высота `volumeBar` = `m.seekbarH`, ширина `clamp(..., scale(60), scale(100))`; в `paintCompact` полоса громкости рисуется всегда (без `m_volumeReveal`), стиль сикбара + ручка `seekbarKnob*0.8`; значок динамика в компактном режиме декоративен (`decorativeVolume`); в `triggerButton`/`mouseMoveEvent`/`mousePressEvent`/`wheelEvent` вместо `m_showVolumeBar` стоит `(compact() || m_showVolumeBar)`.
   **После 5г+5д:** `CompactHeight = 186`, `CompactLayoutVersion = 2`. Компактная ветка `metrics()`

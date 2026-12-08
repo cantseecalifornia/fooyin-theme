@@ -42,6 +42,7 @@ const QString CloseKey{u"Close"_s};
 const QString OptionsKey{u"Options"_s};
 const QString BiographyKey{u"Biography"_s};
 const QString PlaylistKey{u"Playlist"_s};
+const QString RatingKey{u"Rating"_s};
 
 // Expanded top menu buttons (Georgia: File, Edit, View, Playback, Media, Help, Playlists, Options)
 struct MenuButton
@@ -99,7 +100,7 @@ TopMenuWidget::TopMenuWidget(GeorgiaTheme* theme, ActionManager* actionManager, 
         m_buttons.push_back({u"menu:"_s + QString::fromLatin1(btn.menuId), QString::fromLatin1(btn.label)});
     }
     m_buttons.push_back({OptionsKey, OptionsKey});
-    for(const QString& key : {u"Details"_s, u"Library"_s, u"Biography"_s, u"Lyrics"_s, u"Rating"_s}) {
+    for(const QString& key : {u"Details"_s, u"Library"_s, u"Biography"_s, u"Lyrics"_s, RatingKey}) {
         m_buttons.push_back({key, key});
     }
     for(const QString& key : {MinimizeKey, MaximizeKey, CloseKey}) {
@@ -249,6 +250,14 @@ void TopMenuWidget::updatePanelButtons()
             btn.label = BiographyKey;
         }
     }
+}
+
+// Compact layout: Rating has no panel of its own and is dropped from the top menu, so the remaining
+// buttons (Details, Library, Playlist, Lyrics) close their ranks and stay centred. The button object
+// and its openMenu() branch are untouched: turning compact mode off puts Rating back where it was.
+bool TopMenuWidget::panelButtonHidden(const QString& key) const
+{
+    return m_theme->compactMode() && key == RatingKey;
 }
 
 TopMenuWidget::~TopMenuWidget()
@@ -451,7 +460,7 @@ void TopMenuWidget::layoutButtons()
         return b.key != MenuKey && !isMenuButton(b.key) && !isCaption(b.key);
     };
     for(const auto& btn : m_buttons) {
-        if(isPanel(btn)) {
+        if(isPanel(btn) && !panelButtonHidden(btn.key)) {
             total += sizeFor(btn).width();
         }
     }
@@ -462,7 +471,12 @@ void TopMenuWidget::layoutButtons()
         if(!isPanel(m_buttons[i])) {
             continue;
         }
-        const QSizeF size  = sizeFor(m_buttons[i]);
+        // Hidden buttons get an empty rect: paintEvent and buttonAt() skip those on their own
+        if(panelButtonHidden(m_buttons[i].key)) {
+            m_buttons[i].rect = {};
+            continue;
+        }
+        const QSizeF size = sizeFor(m_buttons[i]);
         m_buttons[i].rect = {panelX, y, size.width(), size.height()};
         panelX += size.width();
     }
