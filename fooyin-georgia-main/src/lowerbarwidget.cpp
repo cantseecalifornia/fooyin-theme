@@ -9,12 +9,20 @@
 #include <utils/settings/settingsmanager.h>
 
 #include <QColor>
+#include <QEasingCurve>
+#include <QFont>
+#include <QFontMetricsF>
+#include <QImage>
 #include <QJsonObject>
 #include <QMouseEvent>
 #include <QPainter>
 #include <QPainterPath>
+#include <QPen>
+#include <QPointF>
+#include <QRectF>
 #include <QTimer>
 #include <QTimerEvent>
+#include <QVariant>
 
 #include <algorithm>
 #include <cmath>
@@ -173,6 +181,20 @@ LowerBarWidget::LowerBarWidget(GeorgiaTheme* theme, QWidget* parent)
         m_volumeReveal = value.toDouble();
         update();
     });
+
+    // 5д: the handles of the compact sliders grow while the pointer is on them. One animation per
+    // slider, driven by a 0..1 progress value.
+    const auto makeHoverAnim = [this](QVariantAnimation*& anim, double& progress) {
+        anim = new QVariantAnimation(this);
+        anim->setDuration(CompactHoverMs);
+        anim->setEasingCurve(QEasingCurve::OutCubic);
+        QObject::connect(anim, &QVariantAnimation::valueChanged, this, [this, &progress](const QVariant& value) {
+            progress = value.toDouble();
+            update();
+        });
+    };
+    makeHoverAnim(m_seekHoverAnim, m_seekHover);
+    makeHoverAnim(m_volumeHoverAnim, m_volumeHover);
 #ifdef GEORGIA_DEV_HOOKS // headless test hooks (cmake -DGEORGIA_DEV_HOOKS=ON)
     if(qEnvironmentVariableIsSet("GEORGIA_SNAPSHOT_VOLUME")) { // development aid for headless checks
         QTimer::singleShot(500, this, [this]() { triggerButton(Btn::Volume); });
@@ -237,10 +259,29 @@ LowerBarWidget::Metrics LowerBarWidget::metrics() const
         m.lowerBarHeight = wh;
         m.edgeMargin     = m_theme->scale(CompactMargin);
         m.textMargin     = m_theme->scale(10);
-        m.seekbarH       = m_theme->scale(4);
-        m.seekbarKnob    = m_theme->scale(7);
-        m.btnSize        = m_theme->scale(38);
-        m.btnSpacing     = m_theme->scale(18);
+        // 5д: the bar is thick enough to aim at (6 px) and its handle is always visible.
+        m.seekbarH       = m_theme->scale(CompactSliderH);
+        m.seekbarKnob    = m_theme->scale(CompactKnobR) * 2;
+        m.btnSize        = m_theme->scale(CompactButtonH);
+
+        // The column is laid out from the bottom up: time row, transport row, then the title/artist
+        // block. The panel is sized (CompactHeight) so that the four blocks and their gaps fill it;
+        // whatever is left over becomes the gap above the buttons, capped at CompactMaxGap, so no
+        // empty space is ever left in the middle of the bar.
+        const double timeH = m_theme->scale(CompactTimeH);
+        m.seekbarY         = std::round(wh - m_theme->scale(CompactBottomGap) - timeH / 2);
+
+        const double btnH = m_theme->scale(CompactButtonH);
+        m.btnY            = std::round(m.seekbarY - timeH / 2 - m_theme->scale(16) - btnH);
+
+        const double titleH  = m_theme->scale(CompactTitleH);
+        const double artistH = m_theme->scale(CompactArtistH);
+        const double blockH  = titleH + artistH;
+        // The leftover height, clamped to CompactMaxGap: at the default CompactHeight there is none
+        // and the block sits right above the buttons (title at CompactTitleTop).
+        const double slack = std::clamp(m.btnY - m_theme->scale(CompactTitleTop) - blockH, 0.0,
+                                        m_theme->scale(CompactMaxGap));
+        m.titleY = std::round(m.btnY - slack - blockH);
 
         // The seekbar row carries the elapsed time on the left and the total on the right, so the
         // bar itself is inset between them (as in the reference design). The inset uses the widest
@@ -257,23 +298,54 @@ LowerBarWidget::Metrics LowerBarWidget::metrics() const
         const double gap       = m_theme->scale(10);
         m.seekbarX = m.edgeMargin + leftW + gap;
         m.seekbarW = std::max(0.0, ww - m.edgeMargin * 2 - leftW - rightW - gap * 2);
-        // Leave room below the bar for the handle.
-        m.seekbarY = std::round(wh - m.edgeMargin - (m.seekbarKnob / 2 + m.seekbarH / 2));
 
-        m.btnY    = std::round(m.seekbarY - m_theme->scale(CompactButtonGap) - m.btnSize);
-        m.titleY  = m_theme->scale(CompactTitleTop);
-
-        // The volume slider sits to the right of the volume button (last in the row). It is always
-        // on show in the compact layout and is styled like the seekbar, so it gets the same thin
-        // height; it is never narrower than 60 px, and starting past the transport row keeps it
-        // clear of the buttons on a narrow window.
+        // * Transport row: centred on the window * //
         const int shown    = static_cast<int>(CompactButtons.size());
-        const double total = m.btnSize * shown + m.btnSpacing * (shown - 1);
-        const double rowX  = (ww - total) * 0.5;
-        const double volX  = rowX + (m.btnSize + m.btnSpacing) * (shown - 1) + m.btnSize + m_theme->scale(10);
-        const double volH  = m.seekbarH;
-        const double volW  = std::clamp(ww - volX - m.edgeMargin, m_theme->scale(60), m_theme->scale(100));
-        m.volumeBar = {volX, m.btnY + (m.btnSize - volH) / 2, volW, volH};
+        // 5г: the volume group is pinned to the right edge (glyph, then slider), the buttons are
+        // centred. On a narrow window the buttons close up first, then the slider shortens, and only
+        // then does the decorative volume glyph go. Descending that ladder stops as soon as the two
+        // groups are clear of each other, so the slider and the buttons never overlap: at 1000 px
+        // nothing moves, at 720 the buttons close up to 64 and keep the glyph, at 480 the glyph is
+        // gone and the slider is down to 70.
+        const double hit      = m_theme->scale(CompactHitSize);
+        const double glyphGap = m_theme->scale(CompactGlyphGap);
+        const double minStep  = m_theme->scale(CompactMinStep);
+        const double minVolW  = m_theme->scale(CompactMinVolumeW);
+        double step           = m_theme->scale(CompactButtonStep);
+        double volW           = m_theme->scale(CompactVolumeW);
+        bool glyphShown       = true;
+        for(int attempt{0}; attempt < 24; ++attempt) {
+            const double rowR   = (ww + m.btnSize + step * (shown - 1)) * 0.5;
+            const double groupW = (glyphShown ? hit + glyphGap : 0.0) + volW;
+            const double groupL = ww - m_theme->scale(CompactVolumeGap) - groupW;
+            // A little air between the two groups; tighter than this and they read as one row.
+            if(rowR + m_theme->scale(12) <= groupL) {
+                break;
+            }
+            if(step > minStep) {
+                step = std::max(minStep, step - m_theme->scale(8));
+            }
+            else if(volW > minVolW) {
+                volW = std::max(minVolW, volW - m_theme->scale(10));
+            }
+            else if(glyphShown) {
+                glyphShown = false;
+            }
+            else {
+                // Nothing left on the ladder: the slider keeps giving way, so the two never touch.
+                volW = std::max(0.0, volW - m_theme->scale(10));
+            }
+        }
+        m.btnStep          = step;
+        m.volumeGlyphShown = glyphShown;
+
+        const double groupW = (glyphShown ? hit + glyphGap : 0.0) + volW;
+        const double groupL = ww - m_theme->scale(CompactVolumeGap) - groupW;
+        m.volumeGlyph = glyphShown ? QRectF{groupL, std::round(m.btnY + (m.btnSize - hit) / 2), hit, hit} : QRectF{};
+        // The slider is drawn and grabbed on a band around its own centre line (see inVolumeBar).
+        const double volH = m.seekbarH;
+        const double volX = groupL + (glyphShown ? hit + glyphGap : 0.0);
+        m.volumeBar = {volX, std::round(m.btnY + (m.btnSize - volH) / 2), volW, volH};
         return m;
     }
 
@@ -304,17 +376,29 @@ LowerBarWidget::Metrics LowerBarWidget::metrics() const
 void LowerBarWidget::layoutButtons()
 {
     const Metrics m = metrics();
-    // Compact: only the transport row is shown, centred, with the play button in the middle.
+    // Compact: only the transport row is shown, centred, with the play button in the middle. The
+    // volume slider is a separate group pinned to the right edge (see metrics()); its glyph keeps a
+    // hit area of its own, so the shared button machinery can still find it.
     if(m.compact) {
         for(auto& btn : m_buttons) {
             btn.rect = {};
         }
-        const int shown    = static_cast<int>(CompactButtons.size());
-        const double total = m.btnSize * shown + m.btnSpacing * (shown - 1);
-        double x           = (width() - total) * 0.5;
+        const int shown   = static_cast<int>(CompactButtons.size());
+        const double rowW = m.btnSize + m.btnStep * (shown - 1);
+        const double rowL = (width() - rowW) * 0.5;
+        const double hit  = m_theme->scale(CompactHitSize);
+        int i{0};
         for(const Btn btn : CompactButtons) {
-            m_buttons[btn].rect = {x, m.btnY, m.btnSize, m.btnSize};
-            x += m.btnSize + m.btnSpacing;
+            const double cx = rowL + m.btnSize / 2 + m.btnStep * i;
+            // The play/pause button is the big circle; the others show only a glyph, on a smaller hit
+            // area, centred on the same line. Both share the button centres from metrics().
+            const double box = btn == Btn::PlayPause ? m.btnSize : hit;
+            m_buttons[btn].rect
+                = {std::round(cx - box / 2), std::round(m.btnY + (m.btnSize - box) / 2), box, box};
+            ++i;
+        }
+        if(m.volumeGlyphShown) {
+            m_buttons[Btn::Volume].rect = m.volumeGlyph;
         }
         return;
     }
@@ -562,15 +646,15 @@ void LowerBarWidget::paintCompact(QPainter& p, const Metrics& m)
     const double artistSize = m_theme->hdQhd4k(14, 16, 16);
     const QFont titleFont   = m_theme->helvetica(u"75 Bold"_s, titleSize);
     const QFont artistFont  = m_theme->helvetica(u"45 Light"_s, artistSize);
-    const QFontMetricsF titleFm{titleFont};
-    const QFontMetricsF artistFm{artistFont};
 
     const QString title  = playing ? trackTitle(track) : QString{};
     const QString artist = playing ? trackArtist(track) : QString{};
 
     const double textW = std::max(0.0, width() - m.edgeMargin * 2);
     const double titleY  = m.titleY;
-    const double artistY = std::round(titleY + titleFm.height() + m_theme->scale(4));
+    const double titleH  = m_theme->scale(CompactTitleH);
+    const double artistY = std::round(titleY + titleH);
+    const double artistH = m_theme->scale(CompactArtistH);
 
     const auto drawText = [&p](const QString& text, const QFont& font, const QColor& colour, const QRectF& box,
                                Qt::Alignment align) {
@@ -583,50 +667,53 @@ void LowerBarWidget::paintCompact(QPainter& p, const Metrics& m)
         p.drawText(box, static_cast<int>(align | Qt::AlignVCenter), str);
     };
 
-    // White title and muted grey-blue artist, so both read on the darkened cover.
-    drawText(title, titleFont, QColor{245, 247, 250}, QRectF{m.edgeMargin, titleY, textW, titleFm.height()},
-             Qt::AlignLeft);
-    drawText(artist, artistFont, QColor{168, 180, 196}, QRectF{m.edgeMargin, artistY, textW, artistFm.height()},
+    // White title and muted grey-blue artist, so both read on the darkened cover. Each line gets a
+    // fixed box (CompactTitleH / CompactArtistH), so the column adds up to CompactHeight exactly.
+    drawText(title, titleFont, QColor{245, 247, 250}, QRectF{m.edgeMargin, titleY, textW, titleH}, Qt::AlignLeft);
+    drawText(artist, artistFont, QColor{168, 180, 196}, QRectF{m.edgeMargin, artistY, textW, artistH},
              Qt::AlignLeft);
 
-    // * Seekbar: a thin line with a round handle * //
+    // * Time row: a slider with an always-visible handle, elapsed on the left, total on the right * //
     const uint64_t length = track.duration();
     const uint64_t pos    = m_seeking ? m_seekPreview : m_position;
     const double ratio    = (playing && length > 0)
                              ? std::clamp(static_cast<double>(pos) / static_cast<double>(length), 0.0, 1.0)
                              : 0.0;
-    const double barY = std::round(m.seekbarY + m.seekbarKnob / 2 - m.seekbarH / 2);
-
-    p.setRenderHint(QPainter::Antialiasing);
-    const QRectF bar{m.seekbarX, barY, m.seekbarW, m.seekbarH};
-    p.setPen(Qt::NoPen);
-    p.setBrush(QColor{255, 255, 255, 60});
-    p.drawRoundedRect(bar, m.seekbarH / 2, m.seekbarH / 2);
-
-    const double fillW = std::floor(m.seekbarW * ratio);
-    if(fillW > 0) {
-        p.setBrush(accent);
-        p.drawRoundedRect(QRectF{m.seekbarX, barY, fillW, m.seekbarH}, m.seekbarH / 2, m.seekbarH / 2);
-    }
-    // The handle: an accent dot, brighter while dragging.
-    const double knobR  = m.seekbarKnob / 2;
-    const double knobCx = m.seekbarX + fillW;
-    const double knobCy = barY + m.seekbarH / 2;
-    p.setPen(Qt::NoPen);
-    p.setBrush(QColor{0, 0, 0, 90});
-    p.drawEllipse(QPointF{knobCx, knobCy}, knobR + 1, knobR + 1);
-    p.setBrush(m_seeking ? accentHover(accent, true) : accent);
-    p.drawEllipse(QPointF{knobCx, knobCy}, knobR, knobR);
-
-    // * Time row: elapsed on the left, total on the right, on the seekbar line * //
     const double timeSize = m_theme->hdQhd4k(12, 13, 13);
     const QFont timeFont  = m_theme->helvetica(u"65 Medium"_s, timeSize);
     const QFontMetricsF timeFm{timeFont};
     const QString elapsed = playing ? formatTimeFloor(m_seeking ? m_seekPreview : m_position) : QString{};
     const QString total   = (playing && length > 0) ? formatTime(length) : QString{};
-    // Vertically centred on the seekbar line.
+
+    // 5д: 6 px thick, 8 px while the pointer is on it, with a rounded end at each side. The row keeps
+    // its place: the bar grows around its centre line, so nothing around it moves.
+    const double barH   = compactSliderThickness(m, m_seekHover);
+    const double barCy  = m.seekbarY;
+    const double barTop = std::round(barCy - barH / 2);
+    const double knobR  = compactKnobRadius(m, m_seekHover, m_seeking);
+
+    p.setRenderHint(QPainter::Antialiasing);
+    const QRectF bar{m.seekbarX, barTop, m.seekbarW, barH};
+    p.setPen(Qt::NoPen);
+    p.setBrush(QColor{255, 255, 255, 60});
+    p.drawRoundedRect(bar, barH / 2, barH / 2);
+
+    const double fillW = std::floor(m.seekbarW * ratio);
+    if(fillW > 0) {
+        p.setBrush(accent);
+        p.drawRoundedRect(QRectF{m.seekbarX, barTop, fillW, barH}, barH / 2, barH / 2);
+    }
+    // The handle: an accent dot, always visible, brighter while dragging.
+    const double knobCx = m.seekbarX + fillW;
+    p.setPen(Qt::NoPen);
+    p.setBrush(QColor{0, 0, 0, 90});
+    p.drawEllipse(QPointF{knobCx, barCy}, knobR + 1, knobR + 1);
+    p.setBrush(m_seeking ? accentHover(accent, true) : accent);
+    p.drawEllipse(QPointF{knobCx, barCy}, knobR, knobR);
+
+    // The labels sit on the slider line, so they are centred on it too.
     const double timeH = timeFm.height();
-    const double timeY = std::round(m.seekbarY + m.seekbarKnob / 2 - timeH / 2);
+    const double timeY = std::round(barCy - timeH / 2);
     const double leftW = timeFm.horizontalAdvance(elapsed);
     drawText(elapsed, timeFont, QColor{196, 205, 218}, QRectF{m.edgeMargin, timeY, leftW + 1, timeH}, Qt::AlignLeft);
     const double rightW = timeFm.horizontalAdvance(total);
@@ -662,13 +749,16 @@ void LowerBarWidget::paintCompact(QPainter& p, const Metrics& m)
             case Btn::PlaybackOrder:
                 icon = orderIcon;
                 break;
-            case Btn::Volume:
-                icon = SymVolume;
-                break;
             default:
                 break;
         }
         drawCompactButton(p, btn, icon);
+    }
+
+    // The volume glyph is not part of the transport row any more (5г): it heads the volume group
+    // pinned to the right edge. It is decorative, and on a narrow window it is the first to go.
+    if(m.volumeGlyphShown) {
+        drawCompactButton(p, Btn::Volume, SymVolume);
     }
 
     // * Volume bar: always on show in the compact layout, drawn like the seekbar * //
@@ -677,18 +767,22 @@ void LowerBarWidget::paintCompact(QPainter& p, const Metrics& m)
         const double volume = std::clamp(m_theme->settings()->value<Settings::Core::OutputVolume>(), 0.0, 1.0);
         const double fillW2 = std::floor(v.width() * volume);
 
+        // 5д: the same growth as the seekbar, driven by its own hover state.
+        const double volH    = compactSliderThickness(m, m_volumeHover);
+        const double volTop  = std::round(v.center().y() - volH / 2);
+        const double knobR2  = compactKnobRadius(m, m_volumeHover, m_volumeDrag);
+
         // Antialiasing has to be switched on for this part: the corners are rounded.
         p.setRenderHint(QPainter::Antialiasing, true);
         p.setPen(Qt::NoPen);
         p.setBrush(QColor{255, 255, 255, 60});
-        p.drawRoundedRect(v, v.height() / 2, v.height() / 2);
+        p.drawRoundedRect(QRectF{v.x(), volTop, v.width(), volH}, volH / 2, volH / 2);
 
         if(fillW2 > 0) {
             p.setBrush(accent);
-            p.drawRoundedRect(QRectF{v.x(), v.y(), fillW2, v.height()}, v.height() / 2, v.height() / 2);
+            p.drawRoundedRect(QRectF{v.x(), volTop, fillW2, volH}, volH / 2, volH / 2);
         }
-        // A small round handle, in the same accent, a little smaller than the seekbar's.
-        const double knobR2 = m.seekbarKnob * 0.8 / 2;
+        // The handle, in the same accent and with the same radius as the seekbar's.
         p.setBrush(QColor{0, 0, 0, 90});
         p.drawEllipse(QPointF{v.x() + fillW2, v.center().y()}, knobR2 + 1, knobR2 + 1);
         p.setBrush(m_volumeDrag ? accentHover(accent, true) : accent);
@@ -710,7 +804,9 @@ void LowerBarWidget::drawCompactButton(QPainter& p, int index, const QString& ic
     const bool decorativeVolume = index == Btn::Volume && compact();
     const QColor accent  = m_theme->compactAccent();
     const double size    = btn.rect.width();
-    const QFont font     = m_theme->symbols(std::round(isPlay ? size * 0.42 : size * 0.5));
+    // 5г: a 30 px glyph in a 48 px hit area. The circle (play/pause) keeps the bigger glyph.
+    const double glyphSize = isPlay ? size * 0.42 : m_theme->scale(CompactGlyphSize);
+    const QFont font     = m_theme->symbols(std::round(glyphSize));
 
     p.save();
     p.setRenderHint(QPainter::Antialiasing);
@@ -760,6 +856,37 @@ void LowerBarWidget::drawCompactButton(QPainter& p, int index, const QString& ic
 bool LowerBarWidget::compact() const
 {
     return m_theme->compactMode();
+}
+
+// 5д: the pointer entered or left a slider. The handle grows to its hover size over CompactHoverMs;
+// leaving reverses it. Dragging does not go through here: it pins the handle at the drag size.
+void LowerBarWidget::startBarHover(QVariantAnimation* anim, double& progress, bool& state, bool on)
+{
+    if(state == on) {
+        return;
+    }
+    state = on;
+    anim->stop();
+    anim->setStartValue(progress);
+    anim->setEndValue(on ? 1.0 : 0.0);
+    anim->start();
+}
+
+// The handle radius and the bar thickness of a compact slider, interpolated over the hover progress:
+// radius 6 -> 9 (or 10 while dragging), thickness 6 -> 8. Both sliders share the sizes, so the
+// geometry is computed in one place and only the progress differs.
+double LowerBarWidget::compactKnobRadius(const Metrics& m, double hover, bool dragging) const
+{
+    const double idle   = m.seekbarKnob / 2;
+    const double target = m_theme->scale(dragging ? CompactKnobDragR : CompactKnobHoverR);
+    return dragging ? target : idle + (target - idle) * hover;
+}
+
+double LowerBarWidget::compactSliderThickness(const Metrics& m, double hover) const
+{
+    const double idle   = m.seekbarH;
+    const double target = m_theme->scale(CompactSliderHoverH);
+    return idle + (target - idle) * hover;
 }
 
 // Buttons._drawTransportButton (styleTransportButtons 'default') composited like
@@ -867,9 +994,12 @@ bool LowerBarWidget::inSeekbar(const QPointF& pos) const
 {
     const Metrics m = metrics();
     if(m.compact) {
-        // The compact bar is a thin line: accept a generous band around it so it stays grabbable.
+        // 5д: the pointer only has to be within 12 px of the slider's centre line to grab it (or to
+        // grow its handle). Horizontally the band is widened by the handle radius, so the handle
+        // itself stays grabbable at either end.
         const double pad = m_theme->scale(12);
-        const QRectF area{m.seekbarX, m.seekbarY - pad, m.seekbarW, m.seekbarKnob + pad * 2};
+        const double r   = m_theme->scale(CompactKnobDragR);
+        const QRectF area{m.seekbarX - r, m.seekbarY - pad, m.seekbarW + r * 2, pad * 2};
         return area.contains(pos);
     }
     // Georgia's ProgressBar.mouseInThis is generous vertically
@@ -880,6 +1010,13 @@ bool LowerBarWidget::inSeekbar(const QPointF& pos) const
 bool LowerBarWidget::inVolumeBar(const QPointF& pos) const
 {
     const Metrics m = metrics();
+    if(m.compact) {
+        // 5д: the same 12 px band as the seekbar, around the slider's centre line.
+        const double pad = m_theme->scale(12);
+        const double r   = m_theme->scale(CompactKnobDragR);
+        const QRectF area{m.volumeBar.x() - r, m.volumeBar.center().y() - pad, m.volumeBar.width() + r * 2, pad * 2};
+        return area.contains(pos);
+    }
     return m.volumeBar.adjusted(-m.volumeBar.width() * 0.5, -m_theme->scale(6), m.volumeBar.width() * 0.5,
                                 m_theme->scale(6))
         .contains(pos);
@@ -972,6 +1109,18 @@ void LowerBarWidget::mouseMoveEvent(QMouseEvent* event)
         setButtonState(hovered, hovered >= 0 ? 1 : 0);
     }
 
+    // 5д: the handles grow while the pointer is on their slider. Dragging pins them instead.
+    if(m.compact) {
+        const bool overSeek   = inSeekbar(pos);
+        const bool overVolume = inVolumeBar(pos);
+        if(!m_seeking) {
+            startBarHover(m_seekHoverAnim, m_seekHover, m_seekHovering, overSeek);
+        }
+        if(!m_volumeDrag) {
+            startBarHover(m_volumeHoverAnim, m_volumeHover, m_volumeHovering, overVolume);
+        }
+    }
+
     const bool clickable = hovered >= 0 || inSeekbar(pos) || ((compact() || m_showVolumeBar) && inVolumeBar(pos));
     setCursor(clickable ? Qt::PointingHandCursor : Qt::ArrowCursor);
     FyWidget::mouseMoveEvent(event);
@@ -992,11 +1141,14 @@ void LowerBarWidget::mousePressEvent(QMouseEvent* event)
     }
     if((compact() || m_showVolumeBar) && inVolumeBar(pos)) {
         m_volumeDrag = true;
+        // 5д: the handle is pinned at the drag size while the slider is held.
+        startBarHover(m_volumeHoverAnim, m_volumeHover, m_volumeHovering, false);
         setVolumeFromX(pos.x());
         return;
     }
     if(inSeekbar(pos) && m_theme->isPlaying() && m_theme->player()->currentTrackSeekable()) {
         m_seeking = true;
+        startBarHover(m_seekHoverAnim, m_seekHover, m_seekHovering, false);
         seekTo(pos.x());
         return;
     }
@@ -1024,11 +1176,18 @@ void LowerBarWidget::mouseReleaseEvent(QMouseEvent* event)
         seekTo(pos.x());
         m_theme->player()->seek(m_seekPreview);
         m_position = m_seekPreview;
+        // The handle drops from the drag size back to the hover size, not to the idle one.
+        if(m.compact) {
+            startBarHover(m_seekHoverAnim, m_seekHover, m_seekHovering, inSeekbar(pos));
+        }
         update();
         return;
     }
     if(m_volumeDrag) {
         m_volumeDrag = false;
+        if(m.compact) {
+            startBarHover(m_volumeHoverAnim, m_volumeHover, m_volumeHovering, inVolumeBar(pos));
+        }
         update();
         return;
     }
@@ -1069,6 +1228,12 @@ void LowerBarWidget::leaveEvent(QEvent* event)
 {
     if(m_pressedButton < 0) {
         setButtonState(-1, 0);
+    }
+    // 5д: the pointer left the bar, so both handles shrink back (the last position decides nothing
+    // here: leaveEvent has no position, and the pointer is outside the widget).
+    if(m.compact) {
+        startBarHover(m_seekHoverAnim, m_seekHover, m_seekHovering, false);
+        startBarHover(m_volumeHoverAnim, m_volumeHover, m_volumeHovering, false);
     }
     FyWidget::leaveEvent(event);
 }

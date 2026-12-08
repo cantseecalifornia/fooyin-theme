@@ -66,8 +66,8 @@ Playlist и Library — разные вещи, но занимают одно и
 - [x] 5а Белый акцент по умолчанию для серых обложек — правки внесены, **не собрано**
 - [ ] 5б Раздел Playlist вместо Biography — не начата
 - [x] 5в Всегда открываться в компактном размере — правки внесены, **не собрано**
-- [ ] 5г Нижняя панель: кнопки крупнее, меньше пустоты — не начата
-- [ ] 5д Полосы времени и громкости толще, ручка растёт при наведении — не начата
+- [x] 5г Нижняя панель: кнопки крупнее, меньше пустоты — правки внесены, **не собрано**
+- [x] 5д Полосы времени и громкости толще, ручка растёт при наведении — правки внесены, **не собрано**
 - [ ] 5е Раздел Details в компактном виде — не начата
 
 ## Заметки (только то, что нужно помнить следующей сессии)
@@ -741,6 +741,118 @@ Commit и Push — за человеком (сообщение: «Phase 5a+5v: w
 - Визуально не проверено, не «прыгает» ли окно при сдвиге внутрь экрана на многомониторной системе
   (`window->screen()` для окна, которое ещё не показано, может вернуть не тот экран).
 
+### Задачи 5г и 5д: нижняя панель (сделано, локально не собрано)
+
+Обе задачи сделаны в одной сессии (как рекомендует `TASKS_5.md`) и касаются только компактной
+панели. Файлы: `src/lowerbarwidget.h`, `src/lowerbarwidget.cpp`, плюс одна зависимая правка в
+`src/georgiaplugin.cpp` (высота панели в раскладке). Некомпактная раскладка не тронута: её ветка в
+`metrics()`/`paintEvent` осталась дословно как была, все новые поля `Metrics` заполняются только в
+компактной ветке.
+
+**Вертикальная раскладка — ровно 186 px, без пустоты (5г).** Панель собирается снизу вверх, и
+высота `CompactHeight` подобрана так, чтобы блоки и зазоры заполняли её точно:
+`14 (сверху) + 28 (название) + 22 (артист) + 0 (зазор) + 64 (кнопки) + 16 + 24 (строка времени) +
+18 (снизу) = 186`. Зазор между артистом и кнопками — это остаток высоты, зажатый в `0..20`
+(`CompactMaxGap`): при 186 он равен нулю, то есть пустоты нет вообще, а на случай панели другой
+высоты зазор не даёт блоку уехать вверх. Раньше название/артист рисовались по метрикам шрифта
+(`titleFm.height()`), теперь у каждой строки фиксированный бокс (`CompactTitleH`/`CompactArtistH`) —
+иначе сумма не сходилась бы. Высота выросла 170 → 186 (**+16 px**, верхняя граница задания;
+уменьшить нельзя: 64 px кнопки + 30 px текста + 24 px времени + 48 px отступов = 166, то есть при
+170 зазор был бы отрицательным и блок налез бы на кнопки). Лишняя высота уходит обложке.
+
+**Кнопки (5г).** Play/pause — круг 64 px (было 38), значок внутри `0.42 * 64`. Остальные
+(режим, назад, вперёд, динамик) — глиф 30 px в области нажатия 48 x 48, все центрированы на одной
+линии с кругом. Расстояние между центрами соседних кнопок 88, в узком окне уменьшается до 64.
+Ряд — четыре кнопки (shuffle, prev, play/pause, next), **кнопка Volume из `CompactButtons` убрана**:
+она больше не часть центрированного ряда, а голова группы громкости у правого края, поэтому
+рисуется отдельным вызовом `drawCompactButton` и получает свою область нажатия `m.volumeGlyph`.
+Группа громкости прижата к правому краю с отступом 28 (значок, затем ползунок).
+
+**Ладдер на узком окне (5г).** В `metrics()` есть цикл (до 24 попыток): пока группа громкости
+пересекается с рядом кнопок (зазор меньше 12 px), по порядку уменьшается шаг до 64, потом ширина
+ползунка до 80, потом убирается значок динамика, и только в крайнем случае ползунок продолжает
+сжиматься. Порядок ровно как в задании, ползунок и кнопки не налезают никогда. Проверено
+арифметикой (не компилятором): 1000 px — шаг 88, ползунок 130, значок есть, зазор 116;
+720 — шаг 64, ползунок 130, значок есть, зазор 12; 480 — шаг 64, ползунок 70, значка нет, зазор 14.
+
+**Полосы (5д).** Сикбар и ползунок громкости: толщина 6 (было 4), закруглённые концы, ручка видна
+всегда, радиус 6. При наведении на полосу (область ±12 px от центральной линии, по горизонтали
+расширена на радиус ручки) ручка растёт до 9, полоса до 8; при перетаскивании радиус 10. Анимация
+120 мс (`QVariantAnimation` на каждый ползунок, `OutCubic`), состояние сбрасывается в `leaveEvent`.
+`setMouseTracking(true)` уже был в конструкторе. Ползунок громкости: ширина 130 (было до 100), в
+узком окне уменьшается по правилам 5г. Цвета не менялись (заполненная часть и ручка — акцент,
+незаполненная — `QColor{255,255,255,60}`). Ручка громкости больше не «меньше сикбаровой»: у неё тот
+же радиус, как просит задание.
+
+**Версия раскладки (правка в `georgiaplugin.cpp`, обязательная).** `CompactHeight` изменился, а
+высота панели едет в сохранённый `Georgia.fyl` (в `splitterState`). Старая проверка искала в файле
+только **имя** ключа `CompactLayout`, поэтому у человека с уже сохранённой раскладкой осталась бы
+старая высота 170 и панель была бы обрезана. Теперь `LowerBarWidget::CompactLayoutVersion` = **2**,
+а `georgiaplugin.cpp` находит ключ, читает идущее за ним число и удаляет `Georgia.fyl`, если оно не
+равно текущей версии (поиск с `indexOf` + `toInt`, без опоры на пробелы в JSON). Ручного удаления
+файла человеком по-прежнему не требуется.
+
+**Проверка include (обязательная по `TASKS_5.md`).** Классы, использованные как полный тип, и их
+заголовки в правленых файлах:
+- `QVariantAnimation` — в `.h` уже был `#include <QVariantAnimation>`; в `.cpp` приходит через `.h`.
+- `QVariant` (`QVariant::toDouble()`) — добавлен `#include <QVariant>` в `.cpp`.
+- `QEasingCurve` (`QEasingCurve::OutCubic`) — добавлен `#include <QEasingCurve>` в `.cpp` (в файле
+  использовался и раньше для `m_volumeAnim`, но явного include не было).
+- `QFontMetricsF` (`{timeFont}`, `elidedText`) — добавлен `#include <QFontMetricsF>`.
+- `QRectF` (поля `Metrics`, создание объектов) — добавлен `#include <QRectF>` в `.cpp` **и** в `.h`
+  (в `.h` он был нужен и раньше для полей `Button::rect`/`volumeBar`).
+- `QPointF` (`p.drawEllipse(QPointF{...})`) — добавлен `#include <QPointF>`.
+- `QColor` — `#include <QColor>` был (добавлен в 4а).
+- `QFont` (`QFont timeFont = ...`) — добавлен `#include <QFont>` (приходил транзитивно).
+- `QPen`, `QImage`, `QLinearGradient` — использовались в старом коде; добавлены `#include <QPen>`,
+  `#include <QImage>` (первый нужен для `QPen{...}`, второй — для `std::vector<QImage> flags`).
+- `QPainter`, `QMouseEvent`, `QTimer`, `QTimerEvent`, `QJsonObject` — уже были.
+- `std::clamp`, `std::max`, `std::min` — `#include <algorithm>` был; `std::round`, `std::floor` —
+  `#include <cmath>` был.
+- `GeorgiaTheme`, `Backdrop`, `Palette`, `Track`, `PlayerController`, `Settings::Core::OutputVolume`
+  — соответствующие заголовки (`georgiatheme.h`, `backdropwidget.h`, `core/track.h`,
+  `core/player/playercontroller.h`, `core/coresettings.h`, `utils/settings/settingsmanager.h`) уже были.
+- `QByteArray` в `georgiaplugin.cpp` (`QFile::readAll()`, `indexOf`) — добавлен
+  `#include <QByteArray>`.
+Новых типов fooyin не вводилось, API не выдумывался: использованы только `QVariantAnimation`,
+`QRectF`, `QPainter` и существующие методы `m_theme`.
+
+**Локально не собрано** (правило 2). На компьютер человека ничего не устанавливалось (правило 1).
+Commit и Push — за человеком (сообщение: «Phase 5g+5d: bigger compact buttons, thicker sliders»).
+
+**Что НЕ проверено.**
+- Компиляция и линковка 5г+5д на GitHub не запускались. В частности не проверено, что
+  `std::array<Btn, 4>` и цикл `for(const Btn btn : CompactButtons)` с ручным счётчиком `i`
+  компилируются так, как задумано (арифметика проверена только на бумаге).
+- Визуально не проверено главное: действительно ли исчезла пустота между артистом и кнопками, не
+  стали ли кнопки слишком крупными, читается ли глиф 30 px в области 48 px.
+- Не проверено, не задевает ли увеличенный круг play/pause (64 px, плюс тёмная обводка +2 px)
+  строку времени при масштабировании Windows 125%/150%: все размеры идут через `m_theme->scale()`,
+  но на реальном экране это не смотрелось.
+- Не проверено, что `Georgia.fyl` действительно перезапишется: логика удаления написана по формату
+  JSON fooyin, но сам файл у человека не читался (в песочнице его нет). Если высота панели после
+  сборки останется старой, первое, что надо проверить — что удалился `Georgia.fyl`.
+- Не проверено, что рост ручки при наведении виден: `mouseMoveEvent` вызывает `update()` через
+  анимацию, но панель имеет `Qt::WA_OpaquePaintEvent`, и на живом окне это не смотрелось.
+- Порог зазора 12 px между кнопками и ползунком и шаги ладдера (8 и 10 px) взяты из задания
+  «по смыслу», на реальных ширинах окна не подбирались.
+
+### Задачи 5г и 5д: что было до правки (для отката)
+
+`lowerbarwidget.h`: `CompactHeight = 170`; константы `CompactMargin/CompactTitleTop/CompactButtonGap`;
+`std::array<Btn, 5> CompactButtons{PlaybackOrder, Prev, PlayPause, Next, Volume}`; в `Metrics` не было
+`btnStep`, `volumeGlyph`, `volumeGlyphShown`; не было `startBarHover`, `compactKnobRadius`,
+`compactSliderThickness` и шести полей hover-состояния; `CompactLayoutVersion = 1`.
+`lowerbarwidget.cpp`: `m.seekbarH = scale(4)`, `m.seekbarKnob = scale(7)`, `m.btnSize = scale(38)`,
+`m.btnSpacing = scale(18)`; `m.seekbarY = wh - edgeMargin - (knob/2 + h/2)`;
+`m.btnY = seekbarY - scale(CompactButtonGap) - btnSize`; `m.titleY = scale(CompactTitleTop)`;
+ползунок громкости считался от конца ряда кнопок (`clamp(ww - volX - edgeMargin, scale(60), scale(100))`);
+название/артист рисовались по `titleFm.height()`; полосы рисовались высотой `m.seekbarH` без ручки
+переменного радиуса; в `inVolumeBar` компактной ветки не было; в `mouseMoveEvent`/`mousePressEvent`/
+`mouseReleaseEvent`/`leaveEvent` не было вызовов `startBarHover`.
+`georgiaplugin.cpp`: проверка `preCompact = !content.contains(LowerBarWidget::CompactLayoutKey)`.
+Откат = вернуть эти строки и удалить новые include/поля/методы; `CompactLayoutVersion` вернуть в 1.
+
 ## Карта кода
 
 **Сборка.** `CMakeLists.txt` — в `fooyin-georgia-main/` (корень CMake, не корень git). Workflow — только `.github/workflows/build.yml` **в корне репозитория** (в подпапке GitHub его не видит); для `run:` задан `defaults.run.working-directory: fooyin-georgia-main`.
@@ -756,6 +868,16 @@ Commit и Push — за человеком (сообщение: «Phase 5a+5v: w
 - `topmenuwidget.cpp/.h` — верхнее меню. **`m_buttons` строится в конструкторе (94–104):** `Menu`, пункты `MenuButtons`, `Options`, панельные `Details/Library/Biography/Lyrics/Rating`, `Minimize/Maximize/Close`. Размеры — `layout()` (~433), отрисовка — `paintEvent` (463). **Клик меняет панель в `openMenu(index)`** (индекс по `m_buttons[i].rect.contains(pos)`, ~552, вызов из `mouseReleaseEvent`): `Details` → `setDetailsShown(!detailsShown())`, `Library`/`Biography` → `toggleSidePanel(SidePanel::…)`, `Lyrics` → `setLyricsShown(…)`, `Rating` → меню, `Menu`/`Options` → `setExpanded`/QMenu, системные → `triggerCaption`.
 - `mainpanelwidget.cpp/.h` — центр. **`updatePanels()` (134):** читает `lyricsShown()`, `sidePanel()`, `detailsShown()`, `libraryFullLayout()`; `fullLibrary = showLibrary && libraryFullLayout()` (155); обложка скрыта при `details || fullLibrary` (157); библиотека — весь `rect()` в полном режиме, иначе правая половина (159–160); в конце `placeLyrics()` и `FadeOverlay`. Подписан на `panelChanged` (85). **`resizeEvent` (281)** — раскладка обложка/плейлист: `half = width()/2`, обложка `0,0,half,height`, плейлист и биография `half,0,width-half,height`, детали и проводник — весь `rect()`, библиотека — правая половина либо весь `rect()` при `libraryFullLayout()`.
 - `lowerbarwidget.cpp/.h` — нижняя панель, всё вручную. **Метрики:** `struct Metrics` (в `.h`) заполняется в **`metrics()` (194)**: `seekbarX/W/H/Y`, `btnSize`, `btnSpacing`, `btnY`, `volumeBar`, `edgeMargin`, `textMargin`; высота — `updateFixedHeight()` (189), `setFixedHeight(scaleI(120))`. **Кнопки:** `layoutButtons()` (223); в `paintEvent` (242) вызовы `drawButton(...)` (420–425), сама отрисовка — `drawButton` (453). Текст и seekbar — `paintEvent` (~321, ~395); перемотка — `m_seeking`, `inSeekbar`. **После фазы 2б:** значок центрируется в `drawButton`/`drawLayer` по `tightBoundingRect`; номер трека не выводится (`trackNumber` помечена `[[maybe_unused]]`); `oneLine = false`, `twoLines = true`. Номера строк ниже — до правок. **После 4а:** в `paintCompact` и `drawCompactButton` акцент берётся из `m_theme->compactAccent()` (локальная `pal` там удалена); круг play/pause получил тёмную обводку `QColor{0,0,0,90}` на 2 px больше круга. **После 4б:** в компактной ветке `metrics()` высота `volumeBar` = `m.seekbarH`, ширина `clamp(..., scale(60), scale(100))`; в `paintCompact` полоса громкости рисуется всегда (без `m_volumeReveal`), стиль сикбара + ручка `seekbarKnob*0.8`; значок динамика в компактном режиме декоративен (`decorativeVolume`); в `triggerButton`/`mouseMoveEvent`/`mousePressEvent`/`wheelEvent` вместо `m_showVolumeBar` стоит `(compact() || m_showVolumeBar)`.
+  **После 5г+5д:** `CompactHeight = 186`, `CompactLayoutVersion = 2`. Компактная ветка `metrics()`
+  собирает панель снизу вверх (время 24, кнопки 64, название 28, артист 22, зазоры 14/16/18, зазор
+  артист→кнопки = остаток высоты в `0..20`, при 186 равен нулю). Кнопки: круг play/pause 64,
+  остальные — глиф 30 в области 48, центры через 88 (в узком окне до 64); `CompactButtons` теперь
+  **четыре** кнопки, Volume вынесена в группу у правого края (`m.volumeGlyph`, отступ 28, ползунок 130).
+  Ладдер на узком окне: шаг → 64, ползунок → 80, затем значок динамика убирается. Полосы: толщина 6
+  (при наведении 8), ручка 6/9/10, анимация 120 мс (`startBarHover` + `compactKnobRadius` +
+  `compactSliderThickness`), состояние сбрасывается в `leaveEvent`; `inVolumeBar` получила компактную
+  ветку (±12 px от центральной линии). В `georgiaplugin.cpp` проверка `Georgia.fyl` читает **значение**
+  маркера, а не только его имя, поэтому раскладка со старой высотой 170 заменяется автоматически.
 - `lyricswidget.cpp/.h` — текст песни. **Размытие обложки — `updateBlurredCover()` (476)**, подключено к `m_theme->coverChanged` (84): обложка → 24×24, затем 12×12 → 48×48 (`SmoothTransformation`), растягивается и затемняется; результат — `m_blurred` (`QPixmap`), рисуется в `paintEvent` (~781). **После 4в:** в `paintModern` при `m_theme->compactMode()` фон рисует общий `Backdrop` (`m_theme->backdrop()->paint(p, this)`), `m_blurred` и его затемнение `0,0,0,115` в компактном режиме не используются (остались для некомпактного); белый цвет текста выбирается по `!m_blurred.isNull() || compact`; в конструкторе добавлена подписка на `Backdrop::changed`; добавлены `#include "backdropwidget.h"` и `#include <QColor>`.
 - `artworkwidget.cpp/.h` — обложка: `updateScaled()` (95), `paintEvent` (157), `resizeEvent` (66), `wheelEvent` (73), `mouseDoubleClickEvent` (83, `cycleAlbumArt`).
 - `colorengine.cpp/.h` — `Palette`, `ColorEngine`: `QJSEngine` выполняет `:/georgia/georgia-colors.js`, `compute(...)` (97) зовёт `georgiaComputeColors`. **Отсюда зависимость от Qt6Qml.dll.**

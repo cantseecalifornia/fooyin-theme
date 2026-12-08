@@ -3,6 +3,7 @@
 #include <gui/fywidget.h>
 
 #include <QBasicTimer>
+#include <QRectF>
 #include <QVariantAnimation>
 
 #include <array>
@@ -32,10 +33,10 @@ public:
 
     //! marker written into the layout JSON so an older saved copy can be detected and replaced
     static constexpr auto CompactLayoutKey = "CompactLayout";
-    //! layout version of the compact lower bar (see GeorgiaPlugin::initialise)
-    static constexpr int CompactLayoutVersion = 1;
+    //! layout version of the compact lower bar (see GeorgiaPlugin::initialise); 2 = the 5г metrics
+    static constexpr int CompactLayoutVersion = 2;
     //! total height of the compact bar (GeorgiaPlugin sizes the layout splitter from this)
-    static constexpr double CompactHeight = 170;
+    static constexpr double CompactHeight = 186;
 
 protected:
     void paintEvent(QPaintEvent* event) override;
@@ -60,12 +61,31 @@ private:
     };
 
     // * Compact layout metrics (see paintCompact) * //
-    static constexpr double CompactMargin      = 22;  //!< side margin of the text and the seekbar
-    static constexpr double CompactTitleTop    = 14;  //!< top of the title line
-    static constexpr double CompactButtonGap   = 8;   //!< seekbar row -> transport row
-    //! Transport row of the compact layout: shuffle, previous, play/pause, next, repeat.
-    static constexpr std::array<Btn, 5> CompactButtons{Btn::PlaybackOrder, Btn::Prev, Btn::PlayPause, Btn::Next,
-                                                       Btn::Volume};
+    static constexpr double CompactMargin       = 22;  //!< side margin of the text and the seekbar
+    static constexpr double CompactTitleTop     = 14;  //!< top of the title line
+    static constexpr double CompactTitleH       = 28;  //!< title line box
+    static constexpr double CompactArtistH      = 22;  //!< artist line box
+    static constexpr double CompactMaxGap       = 20;  //!< title/artist block -> transport row
+    static constexpr double CompactButtonH      = 64;  //!< play/pause circle diameter
+    static constexpr double CompactGlyphSize    = 30;  //!< glyph size of the smaller transport buttons
+    static constexpr double CompactHitSize      = 48;  //!< hit area of the smaller transport buttons
+    static constexpr double CompactButtonStep   = 88;  //!< distance between the transport button centres
+    static constexpr double CompactMinStep      = 64;  //!< the step is never squeezed below this
+    static constexpr double CompactVolumeGap    = 28;  //!< volume group -> right edge
+    static constexpr double CompactGlyphGap     = 14;  //!< volume glyph -> slider
+    static constexpr double CompactVolumeW      = 130; //!< volume slider width in a normal window
+    static constexpr double CompactMinVolumeW   = 80;  //!< first thing to give way on a narrow window
+    static constexpr double CompactBottomGap    = 18;  //!< time row -> bottom edge
+    static constexpr double CompactTimeH        = 24;  //!< time row box
+    static constexpr double CompactSliderH      = 6;   //!< seekbar and volume bar thickness
+    static constexpr double CompactSliderHoverH = 8;   //!< ... while the pointer is on it
+    static constexpr double CompactKnobR        = 6;   //!< handle radius, always visible
+    static constexpr double CompactKnobHoverR   = 9;   //!< ... while the pointer is on the bar
+    static constexpr double CompactKnobDragR    = 10;  //!< ... while dragging
+    static constexpr int CompactHoverMs         = 120; //!< handle growth animation
+    //! Transport row of the compact layout: shuffle, previous, play/pause, next. The volume slider
+    //! sits to the right of the row as its own group, so the row itself is four buttons wide.
+    static constexpr std::array<Btn, 4> CompactButtons{Btn::PlaybackOrder, Btn::Prev, Btn::PlayPause, Btn::Next};
     struct Button
     {
         QRectF rect;
@@ -86,17 +106,25 @@ private:
         double btnSpacing{5};
         double btnY{0};
         QRectF volumeBar;
-        //! compact layout: the seekbar is a thin line with a round handle
+        //! compact layout: the time row is a slider with a round handle, title and artist above it
         bool compact{false};
         double seekbarKnob{0};
         double titleY{0};
+        //! compact layout: the transport row is centred on the window, the volume group on the right
+        double btnStep{0};
+        QRectF volumeGlyph;
+        bool volumeGlyphShown{true};
     };
 
     void updateFixedHeight();
     void layoutButtons();
     [[nodiscard]] Metrics metrics() const;
-    //! compact layout: title over artist, seekbar with a handle, centred transport row
+    //! compact layout: title over artist, slider with a handle, centred transport row
     void paintCompact(QPainter& p, const Metrics& m);
+    //! compact layout: the handle of a slider grows while the pointer is on it
+    void startBarHover(QVariantAnimation* anim, double& progress, bool& state, bool on);
+    [[nodiscard]] double compactKnobRadius(const Metrics& m, double hover, bool dragging) const;
+    [[nodiscard]] double compactSliderThickness(const Metrics& m, double hover) const;
     void drawButton(QPainter& p, int index, const QString& icon);
     void drawCompactButton(QPainter& p, int index, const QString& icon);
     void setButtonState(int index, int state);
@@ -121,5 +149,12 @@ private:
     bool m_showRemaining{false};
     uint64_t m_position{0};
     uint64_t m_seekPreview{0};
+    //! compact layout: 0..1 growth of the seekbar and volume handles while the pointer is on them
+    QVariantAnimation* m_seekHoverAnim{nullptr};
+    QVariantAnimation* m_volumeHoverAnim{nullptr};
+    double m_seekHover{0};
+    double m_volumeHover{0};
+    bool m_seekHovering{false};
+    bool m_volumeHovering{false};
 };
 } // namespace Fooyin::Georgia

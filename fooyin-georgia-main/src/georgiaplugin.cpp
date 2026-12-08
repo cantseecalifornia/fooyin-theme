@@ -18,6 +18,7 @@
 #include <utils/settings/settingsmanager.h>
 
 #include <QApplication>
+#include <QByteArray>
 #include <QDir>
 #include <QGuiApplication>
 #include <QMainWindow>
@@ -254,7 +255,7 @@ void GeorgiaPlugin::initialise(const GuiPluginContext& context)
     provider->setSubMenus(u"GeorgiaLowerBar"_s, {u"Georgia"_s});
 
     // Georgia-ReBORN Default layout: top menu, album art | playlist, lower bar.
-    // The compact lower bar is taller (170 instead of 120), so the splitter sizes differ too.
+    // The compact lower bar is taller (186 instead of 120), so the splitter sizes differ too.
     const bool compact     = m_theme->compactMode();
     const int lowerBarSize = compact ? static_cast<int>(LowerBarWidget::CompactHeight) : 120;
     const QString vertical = splitterState(Qt::Vertical, {40, 1000, lowerBarSize});
@@ -266,15 +267,25 @@ void GeorgiaPlugin::initialise(const GuiPluginContext& context)
 
     // fooyin keeps a saved copy of a layout once it has been selected, and that copy wins over the one
     // registered here. Replace copies saved by older versions of this plugin (before GeorgiaMain, or
-    // before the compact lower bar).
+    // before the compact lower bar). The marker carries a version, so a saved copy written before the
+    // bar was resized is replaced too: it still holds the old splitter height.
     const QString saved = QStandardPaths::writableLocation(QStandardPaths::GenericConfigLocation)
                         + u"/fooyin/layouts/Georgia.fyl"_s;
     if(QFile file{saved}; file.open(QIODevice::ReadOnly)) {
         const QByteArray content = file.readAll();
         file.close();
         const bool preGeorgiaMain = content.contains("GeorgiaArtwork") && !content.contains("GeorgiaMain");
-        const bool preCompact     = !content.contains(LowerBarWidget::CompactLayoutKey);
-        if(preGeorgiaMain || (compact && preCompact)) {
+        // The saved JSON is written by fooyin, so the spacing around the colon is not ours to assume:
+        // find the marker and read the number that follows it.
+        const int marker = content.indexOf(LowerBarWidget::CompactLayoutKey);
+        int savedVersion = -1;
+        if(marker >= 0) {
+            const int colon = content.indexOf(':', marker);
+            if(colon >= 0) {
+                savedVersion = content.mid(colon + 1).trimmed().toInt();
+            }
+        }
+        if(preGeorgiaMain || (compact && savedVersion != LowerBarWidget::CompactLayoutVersion)) {
             QFile::remove(saved);
         }
     }
