@@ -96,7 +96,7 @@ public:
     [[nodiscard]] bool compactMode() const;
     void setCompactMode(bool compact);
     //! accent colour for the compact layout: the cover's accent, made bright and saturated enough to
-    //! stand out on the dark backdrop; a light blue when the cover has no usable colour
+    //! stand out on the dark backdrop; white when the cover has no usable colour
     [[nodiscard]] QColor compactAccent() const;
     //! icon colour that reads on top of an accent-filled shape
     [[nodiscard]] static QColor onAccent(const QColor& accent);

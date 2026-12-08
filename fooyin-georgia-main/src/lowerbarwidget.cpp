@@ -72,6 +72,15 @@ double gdipPad(const QFont& font)
     return font.pixelSize() / 6.0;
 }
 
+// white (or near white) accents cannot get lighter: dim them instead
+QColor accentHover(const QColor& c, bool pressed)
+{
+    if(c.lightnessF() > 0.9) {
+        return c.darker(pressed ? 140 : 118);
+    }
+    return c.lighter(pressed ? 130 : 115);
+}
+
 // grTF.artist: $if3($meta(artist),%composer%,%performer%,%album artist%)
 QString trackArtist(const Fooyin::Track& t)
 {
@@ -606,7 +615,7 @@ void LowerBarWidget::paintCompact(QPainter& p, const Metrics& m)
     p.setPen(Qt::NoPen);
     p.setBrush(QColor{0, 0, 0, 90});
     p.drawEllipse(QPointF{knobCx, knobCy}, knobR + 1, knobR + 1);
-    p.setBrush(m_seeking ? accent.lighter(130) : accent);
+    p.setBrush(m_seeking ? accentHover(accent, true) : accent);
     p.drawEllipse(QPointF{knobCx, knobCy}, knobR, knobR);
 
     // * Time row: elapsed on the left, total on the right, on the seekbar line * //
@@ -682,7 +691,7 @@ void LowerBarWidget::paintCompact(QPainter& p, const Metrics& m)
         const double knobR2 = m.seekbarKnob * 0.8 / 2;
         p.setBrush(QColor{0, 0, 0, 90});
         p.drawEllipse(QPointF{v.x() + fillW2, v.center().y()}, knobR2 + 1, knobR2 + 1);
-        p.setBrush(m_volumeDrag ? accent.lighter(130) : accent);
+        p.setBrush(m_volumeDrag ? accentHover(accent, true) : accent);
         p.drawEllipse(QPointF{v.x() + fillW2, v.center().y()}, knobR2, knobR2);
     }
 }
@@ -715,10 +724,10 @@ void LowerBarWidget::drawCompactButton(QPainter& p, int index, const QString& ic
         p.drawEllipse(QRectF{-1, -1, size + 2, size + 2});
         QColor fill = accent;
         if(btn.downAlpha > 0) {
-            fill = fill.lighter(115);
+            fill = accentHover(fill, true);
         }
         else if(btn.hoverAlpha > 0) {
-            fill = fill.lighter(108);
+            fill = accentHover(fill, false);
         }
         p.setBrush(fill);
         p.drawEllipse(QRectF{0, 0, size, size});
@@ -734,10 +743,10 @@ void LowerBarWidget::drawCompactButton(QPainter& p, int index, const QString& ic
     // reads against that fill.
     QColor iconColour = isPlay ? GeorgiaTheme::onAccent(accent) : accent;
     if(!isPlay && !decorativeVolume && btn.downAlpha > 0) {
-        iconColour = accent.lighter(130);
+        iconColour = accentHover(accent, true);
     }
     else if(!isPlay && !decorativeVolume && btn.hoverAlpha > 0) {
-        iconColour = accent.lighter(115);
+        iconColour = accentHover(accent, false);
     }
     p.setFont(font);
     p.setPen(iconColour);

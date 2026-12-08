@@ -19,6 +19,7 @@
 
 #include <QApplication>
 #include <QDir>
+#include <QGuiApplication>
 #include <QMainWindow>
 #include <utils/fypaths.h>
 
@@ -26,8 +27,13 @@
 #include <QTimer>
 #include <QFile>
 #include <QEvent>
+#include <QObject>
+#include <QRect>
+#include <QScreen>
+#include <QSize>
 #include <QSplitter>
 #include <QStandardPaths>
+#include <QWidget>
 
 #include <algorithm>
 #include <cmath>
@@ -40,9 +46,13 @@
 using namespace Qt::StringLiterals;
 
 namespace {
-// Compact layout: the portrait window size of the reference design.
-constexpr int CompactWidth  = 930;
-constexpr int CompactHeight = 1150;
+// Compact layout: the portrait window size of the reference design (3:4).
+constexpr int CompactWindowWidth  = 720;
+constexpr int CompactWindowHeight = 960;
+constexpr int CompactMinWidth     = 480;
+constexpr int CompactMinHeight    = 640;
+// The default size is only reduced when the screen is too short to show it with a little room.
+constexpr int CompactWindowMargin = 40;
 #ifdef Q_OS_WIN
 // Windows 11: ask DWM to round the corners of the frameless main window (ignored on Windows 10).
 class RoundedCornersFilter : public QObject
@@ -77,8 +87,108 @@ QString splitterState(Qt::Orientation orientation, const QList<int>& sizes)
     splitter.setChildrenCollapsible(false);
     return QString::fromLatin1(splitter.saveState().toBase64());
 }
-} // namespace
 
+// Compact mode: fooyin restores the geometry the user last had, so the compact size is applied again
+// on every start, after the window has been shown (that is when the restored geometry is in place).
+// The default size is portrait (3:4); on a screen too short to hold it the window shrinks
+// proportionally. The position is kept, but pushed back on screen if the restored one would leave part
+// of the window outside the available area. A size picked by hand during a session still applies until
+// the player is closed.
+class CompactWindowFilter : public QObject
+{
+public:
+    CompactWindowFilter(Fooyin::Georgia::GeorgiaTheme* theme, QWidget* window)
+        : QObject{window}
+        , m_theme{theme}
+        , m_window{window}
+    {
+        window->installEventFilter(this);
+        QObject::connect(m_theme, &Fooyin::Georgia::GeorgiaTheme::compactModeChanged, this, [this]() {
+            // The compact layout needs a portrait window; the minimum size stops it from being dragged
+            // narrow enough to clip the lower bar. Turning compact mode off releases it again.
+            if(m_theme->compactMode()) {
+                m_applied = true;
+                applyCompactSize();
+            }
+            else {
+                m_window->setMinimumSize(0, 0);
+            }
+        });
+    }
+
+    static void install(Fooyin::Georgia::GeorgiaTheme* theme, QWidget* window)
+    {
+        // The window is not shown yet, so the actual resize waits for QEvent::Show: that is when the
+        // geometry restored by fooyin is in place.
+        new CompactWindowFilter(theme, window);
+    }
+
+protected:
+    bool eventFilter(QObject* watched, QEvent* event) override
+    {
+        if(event->type() == QEvent::Show && !m_applied && m_theme->compactMode()) {
+            // The window manager restores the saved geometry as part of the show, so resize once the
+            // event loop is back in control. Only the first show of a session counts: a size the user
+            // picks afterwards is left alone until the next start.
+            m_applied = true;
+            QTimer::singleShot(0, m_window, [this]() { applyCompactSize(); });
+        }
+        return QObject::eventFilter(watched, event);
+    }
+
+private:
+    void applyCompactSize()
+    {
+        if(m_window->isMinimized() || m_window->isFullScreen() || m_window->isMaximized()) {
+            m_window->showNormal();
+        }
+
+        double height = CompactWindowHeight;
+        double width  = CompactWindowWidth;
+
+        const QScreen* scr = m_window->screen();
+        if(!scr) {
+            scr = QGuiApplication::primaryScreen();
+        }
+        const QRect available = scr ? scr->availableGeometry() : QRect{};
+        if(scr && available.height() < CompactWindowHeight + CompactWindowMargin) {
+            // Too short a screen: shrink proportionally, keeping the 3:4 portrait ratio.
+            height = std::floor(available.height() * 0.92);
+            width  = std::round(height * 3.0 / 4.0);
+        }
+
+        // The reference minimum, but never more than the size actually applied: on a screen too short
+        // even for the minimum, a larger minimum would push the window off the screen again.
+        const QSize minSize{std::min<int>(CompactMinWidth, static_cast<int>(width)),
+                            std::min<int>(CompactMinHeight, static_cast<int>(height))};
+        m_window->setMinimumSize(minSize);
+        m_window->resize(static_cast<int>(width), static_cast<int>(height));
+
+        if(scr) {
+            // Keep the window fully inside the available area, moving it only as far as needed.
+            const QRect frame = m_window->frameGeometry();
+            int x             = frame.x();
+            int y             = frame.y();
+            if(x + frame.width() > available.right() + 1) {
+                x = available.right() + 1 - frame.width();
+            }
+            if(y + frame.height() > available.bottom() + 1) {
+                y = available.bottom() + 1 - frame.height();
+            }
+            x = std::max(x, available.left());
+            y = std::max(y, available.top());
+            if(x != frame.x() || y != frame.y()) {
+                m_window->move(x, y);
+            }
+        }
+    }
+
+    Fooyin::Georgia::GeorgiaTheme* m_theme;
+    QWidget* m_window;
+    //! the compact size is applied once per session, on the first show of the window
+    bool m_applied{false};
+};
+} // namespace
 namespace Fooyin::Georgia {
 void GeorgiaPlugin::initialise(const CorePluginContext& context)
 {
@@ -188,22 +298,15 @@ void GeorgiaPlugin::initialise(const GuiPluginContext& context)
         }
     }
 
-    // Compact layout: the reference is a narrow, tall portrait window. Only reshape a window that is
-    // still landscape, and only once per install (Georgia/CompactWindowApplied), so a size the user
-    // picked by hand is never overridden on the next start.
-    if(georgiaActive && compact && !m_settings->fileValue(u"Georgia/CompactWindowApplied"_s, false).toBool()) {
+    // Compact layout: the reference is a narrow, tall portrait window. fooyin restores the geometry
+    // the user last had, so the compact size is applied again on every start; a size picked by hand
+    // during a session still applies until the player is closed. The filter is installed even when
+    // compact mode is off, so turning it on later resizes the window and sets the minimum size.
+    if(georgiaActive) {
         for(QWidget* widget : QApplication::topLevelWidgets()) {
-            auto* mainWindow = qobject_cast<QMainWindow*>(widget);
-            if(!mainWindow || mainWindow->isVisible()) {
-                continue;
+            if(auto* mainWindow = qobject_cast<QMainWindow*>(widget); mainWindow && !mainWindow->isVisible()) {
+                CompactWindowFilter::install(m_theme, mainWindow);
             }
-            if(mainWindow->width() > mainWindow->height()) {
-                const double height = std::min<double>(mainWindow->height() * 1.25, CompactHeight);
-                const double width  = std::round(height * CompactWidth / CompactHeight);
-                mainWindow->resize(static_cast<int>(width), static_cast<int>(height));
-            }
-            m_settings->fileSet(u"Georgia/CompactWindowApplied"_s, true);
-            break;
         }
     }
 }
