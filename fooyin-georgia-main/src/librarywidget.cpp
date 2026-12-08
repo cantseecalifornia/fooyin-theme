@@ -16,15 +16,25 @@
 #include <QCollator>
 #include <QColor>
 #include <QContextMenuEvent>
+#include <QCoreApplication>
+#include <QEvent>
 #include <QJsonObject>
 #include <QKeyEvent>
 #include <QLineEdit>
 #include <QMap>
 #include <QMenu>
+#include <QMouseEvent>
 #include <QPainter>
 #include <QPalette>
+#include <QPoint>
+#include <QPointF>
 #include <QRegularExpression>
+#include <QShowEvent>
 #include <QTimer>
+
+#include <algorithm>
+#include <cmath>
+#include <functional>
 
 using namespace Qt::StringLiterals;
 
@@ -58,6 +68,10 @@ LibraryWidget::LibraryWidget(GeorgiaTheme* theme, MusicLibrary* library, TrackSe
     m_search->setPlaceholderText(tr("Search"));
     m_search->setClearButtonEnabled(true);
     m_search->setFrame(false);
+    // The search box gets the focus as soon as the page opens (showEvent), which is what makes typing
+    // work straight away. While it has the focus the browsing keys (arrows, Enter, Escape) still have
+    // to reach the list, so its events are filtered below.
+    m_search->installEventFilter(this);
     auto* searchTimer = new QTimer(this);
     searchTimer->setSingleShot(true);
     searchTimer->setInterval(250);
@@ -158,6 +172,46 @@ void LibraryWidget::resizeEvent(QResizeEvent* event)
     FyWidget::resizeEvent(event);
     const int margin = m_theme->scaleI(20);
     m_search->setGeometry(margin, m_theme->scaleI(6), width() - margin * 2, rowHeight());
+}
+
+void LibraryWidget::showEvent(QShowEvent* event)
+{
+    FyWidget::showEvent(event);
+    // 6б: typing must filter straight away when the Library section opens. The panel is a custom
+    // drawn widget and does not hand the keyboard to the search box on its own, so the box takes the
+    // focus when the page is shown (once the layout has given it its final geometry).
+    QTimer::singleShot(0, this, [this]() {
+        if(isVisible()) {
+            m_search->setFocus(Qt::OtherFocusReason);
+        }
+    });
+}
+
+// The search box keeps the focus while the page is open, so the list's own keys have to be taken from
+// it: Up/Down browse the list and Escape clears the filter. Left/Right stay in the box (they move the
+// caret through the typed text) and so does everything typed. Up/Down do nothing in a QLineEdit, so
+// nothing useful is taken away.
+bool LibraryWidget::eventFilter(QObject* watched, QEvent* event)
+{
+    if(watched == m_search && event->type() == QEvent::KeyPress) {
+        auto* key = static_cast<QKeyEvent*>(event);
+        switch(key->key()) {
+            case Qt::Key_Up:
+            case Qt::Key_Down:
+                // Browse the list without leaving the box, so typing can continue straight away.
+                keyPressEvent(key);
+                return true;
+            case Qt::Key_Escape:
+                if(!m_search->text().isEmpty()) {
+                    m_search->clear(); // the search timer rebuilds the tree
+                    return true;
+                }
+                break;
+            default:
+                break;
+        }
+    }
+    return FyWidget::eventFilter(watched, event);
 }
 
 void LibraryWidget::reload()
@@ -584,6 +638,70 @@ void LibraryWidget::setScroll(double value, bool animate)
     }
 }
 
+// * 6б scrollbar: the thumb is painted as a 6 px strip 2 px from the right edge, but it is grabbed
+// * and dragged on a much wider hit box (a 16 px band ending at the edge), because a 6 px line is not
+// * something a pointer can reliably catch. Everything below works in the same units the drawing code
+// * uses (in particular the same scrollThumbHeight / scrollThumbTop), so the thumb under the pointer
+// * is exactly the thumb that is painted and the list cannot drift from the handle. * //
+double LibraryWidget::scrollThumbHeight() const
+{
+    const double viewH    = height() - searchHeight();
+    const double contentH = contentHeight();
+    if(contentH <= viewH) {
+        return 0;
+    }
+    // The same formula as the painter: proportional to the visible part, but never thinner than 20 px.
+    return std::max(m_theme->scale(20), viewH * viewH / contentH);
+}
+
+double LibraryWidget::scrollThumbTop() const
+{
+    const double viewH    = height() - searchHeight();
+    const double contentH = contentHeight();
+    const double thumbH   = scrollThumbHeight();
+    if(thumbH <= 0 || contentH <= viewH) {
+        return searchHeight();
+    }
+    return searchHeight() + (viewH - thumbH) * std::clamp(m_scroll / (contentH - viewH), 0.0, 1.0);
+}
+
+QRectF LibraryWidget::scrollTrack() const
+{
+    // Wide enough to grab with the mouse, aligned with the painted thumb's right edge. A 6 px line is
+    // below any sensible aiming threshold, so the grab band is at least 16 px and reaches the edge.
+    const double hitW = std::max(m_theme->scale(16), m_theme->scale(6) + m_theme->scale(10));
+    const double top  = searchHeight();
+    return {width() - hitW, top, hitW, static_cast<double>(height()) - top};
+}
+
+bool LibraryWidget::inScrollbar(const QPoint& pos) const
+{
+    return scrollThumbHeight() > 0 && scrollTrack().contains(QPointF{pos});
+}
+
+// Map a thumb top (the painted position) back to a scroll offset. Used by the drag handlers, so the
+// list follows the pointer one to one: moving the thumb to the bottom of the track scrolls to the end.
+void LibraryWidget::scrollToThumbTop(double thumbTop)
+{
+    const double viewH    = height() - searchHeight();
+    const double contentH = contentHeight();
+    const double thumbH   = scrollThumbHeight();
+    const double travel   = viewH - thumbH;
+    if(travel <= 0) {
+        return;
+    }
+    const double ratio = std::clamp((thumbTop - searchHeight()) / travel, 0.0, 1.0);
+    setScroll(ratio * (contentH - viewH), false);
+}
+
+// A click or a drag anywhere in the strip moves the list: the thumb follows the pointer. When the
+// pointer is on the thumb the grab offset is kept (from mousePressEvent), so the thumb does not jump
+// under the pointer; elsewhere it is centred on the pointer.
+void LibraryWidget::scrollFromPosition(const QPoint& pos)
+{
+    scrollToThumbTop(pos.y() - m_scrollbarGrab);
+}
+
 void LibraryWidget::toggle(Node* node)
 {
     if(!node || node->leaf) {
@@ -642,14 +760,7 @@ void LibraryWidget::paintEvent(QPaintEvent* /*event*/)
 
     if(m_grid) {
         paintGrid(p);
-        const double contentH = contentHeight();
-        const double viewH    = height() - sh;
-        if(contentH > viewH && (underMouse() || m_scrollAnim->state() == QAbstractAnimation::Running)) {
-            const double thumbH = std::max(m_theme->scale(20), viewH * viewH / contentH);
-            const double thumbY = sh + (viewH - thumbH) * (m_scroll / (contentH - viewH));
-            p.fillRect(QRectF{width() - m_theme->scale(8), thumbY, m_theme->scale(6), thumbH},
-                       compact ? Glass::scrollbar() : pal.l(u"sbarNormal"_s, pal.p(u"sbar_thumb_normal"_s)));
-        }
+        drawScrollbar(p);
         return;
     }
 
@@ -749,15 +860,32 @@ void LibraryWidget::paintEvent(QPaintEvent* /*event*/)
     }
     p.restore();
 
-    // scrollbar (thin, Georgia colours)
-    const double contentH = static_cast<double>(m_rows.size()) * rh;
-    const double viewH    = height() - sh;
-    if(contentH > viewH && (underMouse() || m_scrollAnim->state() == QAbstractAnimation::Running)) {
-        const double thumbH = std::max(m_theme->scale(20), viewH * viewH / contentH);
-        const double thumbY = sh + (viewH - thumbH) * (m_scroll / (contentH - viewH));
-        p.fillRect(QRectF{width() - m_theme->scale(8), thumbY, m_theme->scale(6), thumbH},
-                   compact ? Glass::scrollbar() : pal.l(u"sbarNormal"_s, pal.p(u"sbar_thumb_normal"_s)));
+    drawScrollbar(p);
+}
+
+// The scrollbar is drawn from the same helpers the drag handlers use, so what a click grabs is
+// exactly what is painted. It stays visible while the pointer is in the strip, while it is being
+// dragged and while the list is still animating, instead of only while the whole panel is hovered
+// (that was why it seemed to vanish just as the pointer reached it).
+void LibraryWidget::drawScrollbar(QPainter& p)
+{
+    const double thumbH = scrollThumbHeight();
+    if(thumbH <= 0) {
+        return;
     }
+    if(!(underMouse() || m_scrollbarHover || m_scrollbarDrag || m_scrollAnim->state() == QAbstractAnimation::Running)) {
+        return;
+    }
+    const bool compact = m_theme->compactMode();
+    const Palette& pal = m_theme->palette();
+    // While it is grabbed it is drawn a little wider, so the pointer visibly "holds" it. The right edge
+    // stays where the old 6 px strip ended (2 px from the panel edge), so nothing else moves.
+    const double w = m_theme->scale(m_scrollbarDrag ? 8 : 6);
+    const double x = width() - m_theme->scale(2) - w;
+    const QRectF thumb{x, scrollThumbTop(), w, thumbH};
+    p.setPen(Qt::NoPen);
+    p.setBrush(compact ? Glass::scrollbar() : pal.l(u"sbarNormal"_s, pal.p(u"sbar_thumb_normal"_s)));
+    p.drawRoundedRect(thumb, w / 2, w / 2);
 }
 
 void LibraryWidget::wheelEvent(QWheelEvent* event)
@@ -769,6 +897,23 @@ void LibraryWidget::wheelEvent(QWheelEvent* event)
 
 void LibraryWidget::mousePressEvent(QMouseEvent* event)
 {
+    // 6б: the scrollbar is grabbed first, whatever is underneath it. A press on the strip starts a
+    // drag; a press above or below the thumb jumps the list there and keeps dragging from that point.
+    // The focus is deliberately not taken here: dragging a scrollbar is not a focus change, so typing
+    // keeps going into the search box while the list is scrolled.
+    if(event->button() == Qt::LeftButton && inScrollbar(event->position().toPoint())) {
+        m_scrollAnim->stop();
+        const double thumbTop = scrollThumbTop();
+        const double thumbH   = scrollThumbHeight();
+        const double y        = event->position().y();
+        // Grabbing the thumb keeps the pointer's offset inside it; pressing elsewhere centres the
+        // thumb on the pointer, so the list does not jump by half a thumb.
+        m_scrollbarGrab = (y >= thumbTop && y <= thumbTop + thumbH) ? y - thumbTop : thumbH / 2;
+        m_scrollbarDrag = true;
+        scrollFromPosition(event->position().toPoint());
+        update();
+        return;
+    }
     setFocus(Qt::MouseFocusReason);
     if(m_grid) {
         if(const int a = albumAt(event->position().toPoint()); a >= 0) {
@@ -804,6 +949,11 @@ void LibraryWidget::mousePressEvent(QMouseEvent* event)
 
 void LibraryWidget::mouseDoubleClickEvent(QMouseEvent* event)
 {
+    // A double click on the scrollbar is still a scrollbar gesture, not an album/track one.
+    if(inScrollbar(event->position().toPoint())) {
+        mousePressEvent(event);
+        return;
+    }
     if(m_grid) {
         if(const int a = albumAt(event->position().toPoint()); a >= 0 && event->button() == Qt::LeftButton) {
             TrackList tracks;
@@ -829,15 +979,28 @@ void LibraryWidget::mouseDoubleClickEvent(QMouseEvent* event)
 
 void LibraryWidget::mouseMoveEvent(QMouseEvent* event)
 {
+    const QPoint pos = event->position().toPoint();
+    if(m_scrollbarDrag) {
+        scrollFromPosition(pos);
+        return;
+    }
+    // The thumb follows the pointer and is highlighted before it is grabbed, so it has to be visible
+    // as soon as the pointer is in its (wider) hit box, not only when it is over the whole panel.
+    const bool overScrollbar = inScrollbar(pos);
+    if(overScrollbar != m_scrollbarHover) {
+        m_scrollbarHover = overScrollbar;
+        update();
+    }
+    setCursor(overScrollbar ? Qt::PointingHandCursor : Qt::ArrowCursor);
     if(m_grid) {
-        if(const int a = albumAt(event->position().toPoint()); a != m_hoverAlbum) {
+        if(const int a = albumAt(pos); a != m_hoverAlbum) {
             m_hoverAlbum = a;
             update();
         }
         FyWidget::mouseMoveEvent(event);
         return;
     }
-    const int row = rowAt(event->position().toPoint());
+    const int row = rowAt(pos);
     if(row != m_hover) {
         m_hover = row;
         update();
@@ -845,16 +1008,45 @@ void LibraryWidget::mouseMoveEvent(QMouseEvent* event)
     FyWidget::mouseMoveEvent(event);
 }
 
+void LibraryWidget::mouseReleaseEvent(QMouseEvent* event)
+{
+    if(m_scrollbarDrag) {
+        m_scrollbarDrag = false;
+        m_scrollbarHover = inScrollbar(event->position().toPoint());
+        update();
+        return;
+    }
+    FyWidget::mouseReleaseEvent(event);
+}
+
 void LibraryWidget::leaveEvent(QEvent* event)
 {
-    m_hover      = -1;
-    m_hoverAlbum = -1;
+    m_hover          = -1;
+    m_hoverAlbum     = -1;
+    m_scrollbarHover = false;
     update();
     FyWidget::leaveEvent(event);
 }
 
 void LibraryWidget::keyPressEvent(QKeyEvent* event)
 {
+    // 6б: the panel has the focus while browsing, and a plain letter should start a search rather
+    // than be dropped. Anything printable that is not a shortcut goes into the search box: it takes
+    // the focus and the key is replayed into it, so the very first character is not lost. Shortcuts
+    // (Ctrl/Alt/Meta) and the browsing keys (arrows, Enter; they carry no text) fall through to the
+    // list below, as before. Once the box has the focus it gets the keys directly, so this path is
+    // only taken while the panel itself is focused.
+    const bool printable = !event->text().isEmpty() && event->text().at(0).isPrint()
+                        && !(event->modifiers() & (Qt::ControlModifier | Qt::AltModifier | Qt::MetaModifier));
+    // Backspace edits a filter that is already in the box, even after the panel took the focus back
+    // (a click on the list does that), so the search can always be corrected without hunting for it.
+    const bool editing = (event->key() == Qt::Key_Backspace || event->key() == Qt::Key_Delete)
+                      && !m_search->text().isEmpty();
+    if(printable || editing) {
+        m_search->setFocus(Qt::OtherFocusReason);
+        QCoreApplication::sendEvent(m_search, event);
+        return;
+    }
     if(m_rows.empty()) {
         FyWidget::keyPressEvent(event);
         return;

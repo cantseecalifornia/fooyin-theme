@@ -3,8 +3,12 @@
 #include <core/track.h>
 #include <gui/fywidget.h>
 
+#include <QEvent>
 #include <QHash>
+#include <QObject>
 #include <QPixmap>
+#include <QPoint>
+#include <QRectF>
 #include <QSet>
 #include <QVariantAnimation>
 
@@ -12,6 +16,8 @@
 #include <vector>
 
 class QLineEdit;
+class QPainter;
+class QShowEvent;
 
 namespace Fooyin {
 class CoverProvider;
@@ -45,13 +51,17 @@ public:
 protected:
     void paintEvent(QPaintEvent* event) override;
     void resizeEvent(QResizeEvent* event) override;
+    void showEvent(QShowEvent* event) override;
     void wheelEvent(QWheelEvent* event) override;
     void mousePressEvent(QMouseEvent* event) override;
     void mouseMoveEvent(QMouseEvent* event) override;
+    void mouseReleaseEvent(QMouseEvent* event) override;
     void mouseDoubleClickEvent(QMouseEvent* event) override;
     void leaveEvent(QEvent* event) override;
     void contextMenuEvent(QContextMenuEvent* event) override;
     void keyPressEvent(QKeyEvent* event) override;
+    //! the search box has the focus when the page opens; browsing keys are handed back to the list
+    bool eventFilter(QObject* watched, QEvent* event) override;
 
 private:
     enum class View : uint8_t
@@ -102,6 +112,14 @@ private:
     [[nodiscard]] int rowHeight() const;
     [[nodiscard]] int searchHeight() const;
     [[nodiscard]] int rowAt(const QPoint& pos) const;
+    //! scrollbar strip on the right edge: the drawn thumb, its hit box and the drag arithmetic
+    [[nodiscard]] double scrollThumbTop() const;
+    [[nodiscard]] double scrollThumbHeight() const;
+    [[nodiscard]] QRectF scrollTrack() const;
+    [[nodiscard]] bool inScrollbar(const QPoint& pos) const;
+    void scrollToThumbTop(double thumbTop);
+    void scrollFromPosition(const QPoint& pos);
+    void drawScrollbar(QPainter& p);
     [[nodiscard]] TrackList tracksOf(const Node* node) const;
     [[nodiscard]] bool containsPlaying(const Node* node) const;
     void setScroll(double value, bool animate);
@@ -124,6 +142,10 @@ private:
     double m_scroll{0};
     double m_scrollTarget{0};
     QVariantAnimation* m_scrollAnim{nullptr};
+    //! scrollbar drag: the grab offset from the thumb top, and whether the pointer is in the strip
+    bool m_scrollbarDrag{false};
+    double m_scrollbarGrab{0};
+    bool m_scrollbarHover{false};
     int m_playingId{-1};
 
     bool m_grid{true};

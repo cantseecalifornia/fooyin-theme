@@ -42,6 +42,9 @@ const QString SymRepeatPlaylist{QChar{0xF2F9}};
 const QString SymRepeatTrack{QChar{0xF2F1}};
 const QString SymShuffle{QChar{0xF074}};
 const QString SymVolume{QChar{0xF026}};
+// The compact volume glyph is a mute toggle, but Reborn-Symbols has no mute code point (U+F027,
+// VolumeDown, is not in the font: checked against its cmap), so the muted icon is the same speaker
+// with a slash drawn over it (see drawCompactButton) instead of a glyph borrowed from another font.
 
 constexpr int HoverInStep  = 40;
 constexpr int HoverOutStep = 15;
@@ -180,7 +183,14 @@ LowerBarWidget::LowerBarWidget(GeorgiaTheme* theme, QWidget* parent)
             update();
         }
     });
-    m_theme->settings()->subscribe<Settings::Core::OutputVolume>(this, [this]() { update(); });
+    m_theme->settings()->subscribe<Settings::Core::OutputVolume>(this, [this]() {
+        // A volume change from anywhere (this bar, a shortcut, another app) releases mute, so the
+        // crossed-out speaker never lies about the actual level.
+        if(m_theme->settings()->value<Settings::Core::OutputVolume>() > 0.0) {
+            m_muted = false;
+        }
+        update();
+    });
 
     // The compact bar is taller than the default one, and its backdrop changes with the cover.
     QObject::connect(m_theme, &GeorgiaTheme::compactModeChanged, this, [this]() {
@@ -333,8 +343,8 @@ LowerBarWidget::Metrics LowerBarWidget::metrics() const
             return m.btnSize / 2 + step * static_cast<double>(shown - 1 - playIndex);
         };
         // 5г: the volume group is pinned to the right edge (glyph, then slider). On a narrow window
-        // the buttons close up first, then the slider shortens, and only then does the decorative
-        // volume glyph go. Descending that ladder stops as soon as the two groups are clear of each
+        // the buttons close up first, then the slider shortens, and only then does the volume glyph
+        // go. Descending that ladder stops as soon as the two groups are clear of each
         // other, so the slider and the buttons never overlap. With the row centred on width() / 2
         // (6а) its right half is narrower than before: the step only gives way below about 700 px,
         // the slider below about 655, and at 480 the glyph is gone and the slider is down to 80.
@@ -796,7 +806,8 @@ void LowerBarWidget::paintCompact(QPainter& p, const Metrics& m)
     }
 
     // The volume glyph is not part of the transport row any more (5г): it heads the volume group
-    // pinned to the right edge. It is decorative, and on a narrow window it is the first to go.
+    // pinned to the right edge. It is a real button there and toggles mute (see toggleMute); on a
+    // narrow window it is the first thing to go, and the slider stays.
     if(m.volumeGlyphShown) {
         drawCompactButton(p, Btn::Volume, SymVolume);
     }
@@ -842,9 +853,9 @@ void LowerBarWidget::drawCompactButton(QPainter& p, int index, const QString& ic
         return;
     }
     const bool isPlay    = index == Btn::PlayPause;
-    // The compact layout always shows the slider, so the volume glyph is decorative there: it gets
-    // no hover/down feedback, and a click does nothing (see triggerButton).
-    const bool decorativeVolume = index == Btn::Volume && compact();
+    // The volume glyph is a real button again: it toggles mute (see triggerButton/toggleMute), so it
+    // keeps the same hover/down feedback as the transport buttons.
+    const bool isVolume  = index == Btn::Volume;
     const QColor accent  = m_theme->compactAccent();
     const double size    = btn.rect.width();
     // 5г: a 30 px glyph in a 48 px hit area. The circle (play/pause) keeps the bigger glyph.
@@ -871,7 +882,7 @@ void LowerBarWidget::drawCompactButton(QPainter& p, int index, const QString& ic
         p.setBrush(fill);
         p.drawEllipse(QRectF{0, 0, size, size});
     }
-    else if(!decorativeVolume && (btn.hoverAlpha > 0 || btn.downAlpha > 0)) {
+    else if(btn.hoverAlpha > 0 || btn.downAlpha > 0) {
         const double alpha = std::max(btn.hoverAlpha, btn.downAlpha) / 255.0;
         p.setPen(Qt::NoPen);
         p.setBrush(QColor{255, 255, 255, static_cast<int>(30 * alpha)});
@@ -881,18 +892,33 @@ void LowerBarWidget::drawCompactButton(QPainter& p, int index, const QString& ic
     // The glyph carries the accent; on the accent-filled play/pause circle it flips to a colour that
     // reads against that fill.
     QColor iconColour = isPlay ? GeorgiaTheme::onAccent(accent) : accent;
-    if(!isPlay && !decorativeVolume && btn.downAlpha > 0) {
+    if(!isPlay && btn.downAlpha > 0) {
         iconColour = accentHover(accent, true);
     }
-    else if(!isPlay && !decorativeVolume && btn.hoverAlpha > 0) {
+    else if(!isPlay && btn.hoverAlpha > 0) {
         iconColour = accentHover(accent, false);
     }
     p.setFont(font);
-    p.setPen(iconColour);
+    // Muted: the speaker is dimmed and gets a slash across it. U+F027 (VolumeDown) is not in
+    // Reborn-Symbols, so the crossed-out icon is drawn instead of taken from the font (a foreign code
+    // point would fall back to a system emoji font and look nothing like the rest of the row).
+    QColor glyphColour = iconColour;
+    if(isVolume && m_muted) {
+        glyphColour.setAlphaF(0.55F);
+    }
+    p.setPen(glyphColour);
     const QRectF ink    = QFontMetricsF{font}.tightBoundingRect(icon);
     const double nudge  = icon == SymPlay ? ink.width() * 0.08 : 0.0;
     const QPointF origin{size / 2 - ink.width() / 2 - ink.left() + nudge, size / 2 - ink.height() / 2 - ink.top()};
     p.drawText(origin, icon);
+    if(isVolume && m_muted) {
+        const double r = std::max(6.0, size * 0.30);
+        QPen slash{iconColour};
+        slash.setWidthF(std::max(1.0, m_theme->scale(2)));
+        slash.setCapStyle(Qt::RoundCap);
+        p.setPen(slash);
+        p.drawLine(QPointF{size / 2 - r, size / 2 + r}, QPointF{size / 2 + r, size / 2 - r});
+    }
     p.restore();
 }
 
@@ -1081,9 +1107,38 @@ void LowerBarWidget::setVolumeFromX(double x)
 {
     const Metrics m = metrics();
     const double pos = std::clamp((x - m.volumeBar.x()) / m.volumeBar.width(), 0.0, 1.0);
+    // Moving the slider by hand ends mute: the value it is set to is now the level the player should
+    // play at, so the saved "before mute" position is dropped and the glyph shows a speaker again.
+    // Without the drop, a later click on the glyph at volume 0 would jump back to a level the person
+    // had already left behind.
+    m_muted            = false;
+    m_volumeBeforeMute = 0;
     // 6а: the slider position is converted through the cubic curve, so the middle of the slider
     // is a moderate listening level and the right end stays the maximum.
     m_theme->settings()->set<Settings::Core::OutputVolume>(sliderToVolume(pos));
+}
+
+// Mute on the compact volume glyph. The player has no mute setting of its own in this theme, so mute
+// is "volume 0 plus the slider position that was in use": the first click remembers the position and
+// sets 0, the second one puts the remembered position back. Clicking at volume 0 without a remembered
+// position unmutes to the middle of the slider (0.5 as a slider position, i.e. 12.5% of the range),
+// so the glyph always does something audible.
+void LowerBarWidget::toggleMute()
+{
+    auto* settings = m_theme->settings();
+    const double volume = std::clamp(settings->value<Settings::Core::OutputVolume>(), 0.0, 1.0);
+    if(!m_muted && volume > 0.0) {
+        m_volumeBeforeMute = volumeToSlider(volume);
+        m_muted            = true;
+        settings->set<Settings::Core::OutputVolume>(0.0);
+        update();
+        return;
+    }
+    // Restore: the saved slider position, or the middle of the slider when nothing was saved.
+    const double slider = m_volumeBeforeMute > 0.0 ? m_volumeBeforeMute : 0.5;
+    m_muted             = false;
+    settings->set<Settings::Core::OutputVolume>(sliderToVolume(slider));
+    update();
 }
 
 void LowerBarWidget::triggerButton(int index)
@@ -1122,8 +1177,10 @@ void LowerBarWidget::triggerButton(int index)
             break;
         }
         case Btn::Volume:
-            // In the compact layout the slider is always on show, so the glyph does nothing there.
+            // In the compact layout the slider is always on show, so the glyph became the mute toggle
+            // there. The default layout keeps the old behaviour: the glyph slides the volume bar out.
             if(compact()) {
+                toggleMute();
                 break;
             }
             m_showVolumeBar = !m_showVolumeBar;
@@ -1166,12 +1223,10 @@ void LowerBarWidget::mouseMoveEvent(QMouseEvent* event)
         }
     }
 
-    // 6а: in the compact layout the volume glyph is only decoration (the slider is always on show),
-    // so the pointer keeps the ordinary arrow over it instead of the "clickable" hand. The slider
-    // band next to it stays clickable, and in the default layout the glyph is still a real button.
-    const bool overDecorativeVolume = hovered == Btn::Volume && compact();
-    const bool clickable = !overDecorativeVolume
-                       && (hovered >= 0 || inSeekbar(pos) || ((compact() || m_showVolumeBar) && inVolumeBar(pos)));
+    // The volume glyph is a real button in both layouts (mute toggle in the compact one, the bar
+    // slide-out in the default one), so it gets the "clickable" hand from the hovered check below.
+    // The slider band next to it stays clickable as well.
+    const bool clickable = hovered >= 0 || inSeekbar(pos) || ((compact() || m_showVolumeBar) && inVolumeBar(pos));
     setCursor(clickable ? Qt::PointingHandCursor : Qt::ArrowCursor);
     FyWidget::mouseMoveEvent(event);
 }
@@ -1262,6 +1317,9 @@ void LowerBarWidget::wheelEvent(QWheelEvent* event)
         return;
     }
     if(buttonAt(pos) == Btn::Volume || ((compact() || m_showVolumeBar) && inVolumeBar(pos))) {
+        // The wheel is a manual volume change as well, so it releases mute (the glyph stops showing
+        // the crossed-out speaker) and the saved "before mute" position is no longer relevant.
+        m_muted = false;
         // 6а: the notch moves the slider position, then the same curve maps it back to the volume,
         // so the wheel and the handle feel the same at every level.
         const double v = m_theme->settings()->value<Settings::Core::OutputVolume>();

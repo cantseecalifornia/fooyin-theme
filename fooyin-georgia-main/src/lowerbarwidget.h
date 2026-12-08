@@ -133,6 +133,8 @@ private:
     [[nodiscard]] bool inVolumeBar(const QPointF& pos) const;
     void seekTo(double x);
     void setVolumeFromX(double x);
+    //! compact layout: the volume glyph is a real button again and mutes / unmutes the player
+    void toggleMute();
     void triggerButton(int index);
     [[nodiscard]] QString timeText() const;
     [[nodiscard]] bool compact() const;
@@ -146,6 +148,10 @@ private:
     bool m_showVolumeBar{false};      // toggled by the volume button only
     double m_volumeReveal{0};         // 0..1 slide-in progress
     QVariantAnimation* m_volumeAnim{nullptr};
+    //! compact layout mute: true while the slider is held at zero by the volume glyph, and the
+    //! slider position (0..1) that was in use before, so a second click restores exactly that level
+    bool m_muted{false};
+    double m_volumeBeforeMute{0};
     bool m_showRemaining{false};
     uint64_t m_position{0};
     uint64_t m_seekPreview{0};
