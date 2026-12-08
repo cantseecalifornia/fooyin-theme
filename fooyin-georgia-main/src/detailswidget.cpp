@@ -8,19 +8,34 @@
 #include <core/track.h>
 
 #include <QColor>
+#include <QDate>
 #include <QDateTime>
 #include <QDir>
 #include <QFile>
 #include <QFileInfo>
+#include <QFont>
+#include <QFontMetricsF>
+#include <QHash>
+#include <QImage>
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QPainterPath>
+#include <QPen>
+#include <QPointF>
+#include <QRect>
+#include <QRectF>
+#include <QSize>
+#include <QStringList>
 #include <QTextLayout>
 #include <QMouseEvent>
 #include <QWheelEvent>
 #include <QScreen>
 #include <QTimerEvent>
 #include <QPainter>
+
+#include <algorithm>
+#include <cmath>
+#include <vector>
 
 using namespace Qt::StringLiterals;
 
@@ -66,6 +81,47 @@ QString dateWithAge(uint64_t msecs)
     const QDate date  = QDateTime::fromMSecsSinceEpoch(static_cast<qint64>(msecs)).date();
     const QString age = ageString(date);
     return date.toString(Qt::ISODate) + (age.isEmpty() ? QString{} : u" ("_s + age + u")"_s);
+}
+
+// Compact grid (details-ref.jpg): dates are plain YYYY-MM-DD, without the age in brackets
+QString compactDate(uint64_t msecs)
+{
+    if(msecs == 0) {
+        return {};
+    }
+    return QDateTime::fromMSecsSinceEpoch(static_cast<qint64>(msecs)).date().toString(Qt::ISODate);
+}
+
+// Compact grid: the labels the reference shows; every other row keeps its existing label
+QString compactLabel(const QString& label)
+{
+    static const QHash<QString, QString> labels{
+        {u"Rel. Date"_s, u"Release date"_s},
+        {u"Playing List"_s, u"Playing list"_s},
+    };
+    return labels.value(label, label);
+}
+
+// Compact header: wrap to at most maxLines, then elide the tail with an ellipsis
+QString elideLines(const QFontMetricsF& fm, const QString& text, double w, int maxLines)
+{
+    const double limit = fm.lineSpacing() * maxLines;
+    if(w <= 0 || fm.boundingRect(QRectF{0, 0, w, 10000}, Qt::TextWordWrap, text).height() <= limit) {
+        return text;
+    }
+    int lo{0};
+    int hi{static_cast<int>(text.size())};
+    while(lo < hi) {
+        const int mid      = (lo + hi + 1) / 2;
+        const QString cand = text.left(mid) + u"…"_s;
+        if(fm.boundingRect(QRectF{0, 0, w, 10000}, Qt::TextWordWrap, cand).height() <= limit) {
+            lo = mid;
+        }
+        else {
+            hi = mid - 1;
+        }
+    }
+    return text.left(lo).trimmed() + u"…"_s;
 }
 
 QString joinMeta(const Fooyin::Track& t, const QString& tag)
@@ -224,7 +280,11 @@ DetailsWidget::DetailsWidget(GeorgiaTheme* theme, QWidget* parent)
         invalidateStatic();
     });
     // compact mode and the backdrop crossfade both change the static layer (its background)
-    QObject::connect(m_theme, &GeorgiaTheme::compactModeChanged, this, &DetailsWidget::invalidateStatic);
+    QObject::connect(m_theme, &GeorgiaTheme::compactModeChanged, this, [this]() {
+        // the cover and disc rectangles are computed by compactLayout(), so they must be redone too
+        updateArt();
+        update();
+    });
     QObject::connect(m_theme->backdrop(), &Backdrop::changed, this, &DetailsWidget::invalidateStatic);
 }
 
@@ -326,6 +386,22 @@ void DetailsWidget::updateArt()
     const double maxH = height();
     const double imgW = cover.width() / cover.devicePixelRatio();
     const double imgH = cover.height() / cover.devicePixelRatio();
+
+    // Compact layout (details-ref.jpg): one square rounded cover left of the header. The disc sits
+    // behind it, so both rectangles come from compactLayout() and not from the wide Georgia metrics.
+    if(m_theme->compactMode()) {
+        const CompactLayout l = compactLayout();
+        if(l.art.isEmpty()) {
+            return;
+        }
+        m_artRect        = l.art.toRect();
+        const double dpr = devicePixelRatioF();
+        m_scaled         = cover.scaled(m_artRect.size() * dpr, Qt::IgnoreAspectRatio, Qt::SmoothTransformation);
+        m_scaled.setDevicePixelRatio(dpr);
+        updateDiscArt();
+        return;
+    }
+
     const double edge = m_theme->scale(40);
 
     const double widthScale = ww * 0.75 / imgW;
@@ -410,16 +486,30 @@ void DetailsWidget::updateDiscArt()
     const double margin      = m_theme->scale(2);
     const double marginRight = m_theme->scale(36);
     const double amount      = 0.455; // grSet.discArtDisplayAmount
-    const int discSize       = static_cast<int>(m_artRect.height() - sizeCorr);
-    if(discSize < 10) {
-        return;
+
+    // Compact layout: the disc is the same size as the square cover and sticks out to the right by
+    // a third of its diameter (details-ref.jpg); it sits behind the cover, which is drawn on top.
+    if(m_theme->compactMode()) {
+        const CompactLayout l = compactLayout();
+        if(l.disc.isEmpty()) {
+            return;
+        }
+        m_discRect = l.disc.toRect();
     }
-    int discX = static_cast<int>(
-        std::floor(m_artRect.x() + m_artRect.width() - (m_artRect.height() - sizeCorr) * (1 - amount) - marginRight));
-    if(discX + discSize > width()) {
-        discX = static_cast<int>(width() - discSize - marginRight);
+    else {
+        const int discSize = static_cast<int>(m_artRect.height() - sizeCorr);
+        if(discSize < 10) {
+            return;
+        }
+        int discX = static_cast<int>(
+            std::floor(m_artRect.x() + m_artRect.width() - discSize * (1 - amount) - marginRight));
+        if(discX + discSize > width()) {
+            discX = static_cast<int>(width() - discSize - marginRight);
+        }
+        m_discRect = {discX, static_cast<int>(m_artRect.y() + margin), discSize, discSize};
     }
-    m_discRect = {discX, static_cast<int>(m_artRect.y() + margin), discSize, discSize};
+    // Both branches above set m_discRect to a square, so its width is the disc diameter
+    const int discSize = m_discRect.width();
 
     const double dpr = devicePixelRatioF();
     const int px     = static_cast<int>(std::round(discSize * dpr));
@@ -472,9 +562,11 @@ std::vector<DetailsWidget::GridRow> DetailsWidget::gridRows() const
 {
     const Track& t = m_theme->track();
     std::vector<GridRow> rows;
-    const auto add = [&rows](const QString& label, const QString& value) {
+    const bool compact = m_theme->compactMode();
+    // The compact grid uses the reference's labels; every other row keeps its existing label
+    const auto add = [&rows, compact](const QString& label, const QString& value) {
         if(!value.trimmed().isEmpty()) {
-            rows.push_back({label, value});
+            rows.push_back({compact ? compactLabel(label) : label, value});
         }
     };
 
@@ -492,7 +584,8 @@ std::vector<DetailsWidget::GridRow> DetailsWidget::gridRows() const
     else if(!date.isEmpty()) {
         const QDate d     = QDate::fromString(date.left(10), Qt::ISODate);
         const QString age = ageString(d);
-        add(u"Rel. Date"_s, date + (age.isEmpty() ? QString{} : u" ("_s + age + u")"_s));
+        add(u"Rel. Date"_s, compact ? date.left(10)
+                                    : date + (age.isEmpty() ? QString{} : u" ("_s + age + u")"_s));
     }
     add(u"Edition"_s, t.metaValue(u"EDITION"_s));
     QString label = joinMeta(t, u"LABEL"_s);
@@ -508,8 +601,10 @@ std::vector<DetailsWidget::GridRow> DetailsWidget::gridRows() const
     if(country == "AF"_L1) {
         country = u"XW"_s;
     }
-    // showGridReleaseFlags 'logo': the flag replaces the country text
-    const QString flag = country != "XW"_L1 && !country.isEmpty() ? GeorgiaTheme::countryFlagPath(country) : QString{};
+    // showGridReleaseFlags 'logo': the flag replaces the country text. The compact grid never draws
+    // logos, so there the country is always the text.
+    const QString flag =
+        !compact && country != "XW"_L1 && !country.isEmpty() ? GeorgiaTheme::countryFlagPath(country) : QString{};
     if(!catalog.isEmpty()) {
         add(u"Catalog"_s, catalog + (country.isEmpty() || !flag.isEmpty() ? QString{} : u" / "_s + country));
         if(!flag.isEmpty()) {
@@ -527,7 +622,9 @@ std::vector<DetailsWidget::GridRow> DetailsWidget::gridRows() const
     if(!t.trackNumber().isEmpty()) {
         QString track = QString::number(t.trackNumber().toInt());
         if(!t.trackTotal().isEmpty()) {
-            track += u"/"_s + QString::number(t.trackTotal().toInt());
+            // the reference shows "10 / 13", with spaces around the slash
+            track += compact ? u" / "_s : u"/"_s;
+            track += QString::number(t.trackTotal().toInt());
         }
         if(t.discTotal().toInt() > 1) {
             track += u"   CD %1/%2"_s.arg(t.discNumber()).arg(t.discTotal().toInt());
@@ -539,17 +636,18 @@ std::vector<DetailsWidget::GridRow> DetailsWidget::gridRows() const
     add(u"Release"_s, t.metaValue(u"RELEASE"_s));
     // showGridCodecLogo / showGridChannelLogo 'logo' (black logos on light details backgrounds).
     // The compact layout always sits on the dark backdrop, so there the white logos are used.
-    const bool lightBg     = !m_theme->compactMode() && m_theme->palette().g(u"detailsText"_s).lightnessF() < 0.5;
+    const bool lightBg     = !compact && m_theme->palette().g(u"detailsText"_s).lightnessF() < 0.5;
     const QString bw       = lightBg ? u"black"_s : u"white"_s;
     const QString codecLogo = u":/georgia/images/codec/%1-%2.png"_s.arg(codecLogoName(t), bw);
-    if(!codecLogoName(t).isEmpty() && QFile::exists(codecLogo)) {
+    // the compact grid shows the codec and channel names as text, never as logos
+    if(!compact && !codecLogoName(t).isEmpty() && QFile::exists(codecLogo)) {
         rows.push_back({u"Codec"_s, QString{}, codecLogo, true});
     }
     else {
         add(u"Codec"_s, t.codec());
     }
     const QString channelLogo = u":/georgia/images/channels/%1-%2.png"_s.arg(channelLogoName(t.channels()), bw);
-    if(!channelLogoName(t.channels()).isEmpty() && QFile::exists(channelLogo)) {
+    if(!compact && !channelLogoName(t.channels()).isEmpty() && QFile::exists(channelLogo)) {
         rows.push_back({u"Channels"_s, QString{}, channelLogo, true});
     }
     else switch(t.channels()) {
@@ -591,8 +689,8 @@ std::vector<DetailsWidget::GridRow> DetailsWidget::gridRows() const
         add(u"Data"_s, u"%1 kbps"_s.arg(t.bitrate()) + MiddleDot
                            + QString::number(static_cast<double>(t.fileSize()) / 1048576.0, 'f', 1) + u" MB"_s);
     }
-    add(u"Added"_s, dateWithAge(t.addedTime()));
-    add(u"Last Played"_s, dateWithAge(t.lastPlayed()));
+    add(u"Added"_s, compact ? compactDate(t.addedTime()) : dateWithAge(t.addedTime()));
+    add(u"Last Played"_s, compact ? compactDate(t.lastPlayed()) : dateWithAge(t.lastPlayed()));
     add(u"Play Count"_s, playCountTally(t.playCount()));
     if(const int stars = static_cast<int>(std::round(t.rating() * 5)); stars > 0) {
         add(u"Rating"_s, QString{u"★ "_s}.repeated(stars).trimmed());
@@ -659,8 +757,10 @@ void DetailsWidget::paintEvent(QPaintEvent* /*event*/)
         return;
     }
 
-    // drawDiscArt: disc behind the front cover (discArtOnTop off)
-    if(!m_disc.isNull() && m_discRect.y() >= m_artRect.y() && m_discRect.height() <= m_artRect.height()) {
+    // drawDiscArt: disc behind the front cover (discArtOnTop off). In the compact layout the disc is
+    // wider than the cover, so the cover must not be clipped by the wide layout's height test.
+    const bool compact = m_theme->compactMode();
+    if(!m_disc.isNull() && (compact || (m_discRect.y() >= m_artRect.y() && m_discRect.height() <= m_artRect.height()))) {
         if(m_discAngle != 0) {
             p.save();
             p.setRenderHint(QPainter::SmoothPixmapTransform);
@@ -673,7 +773,217 @@ void DetailsWidget::paintEvent(QPaintEvent* /*event*/)
             p.drawPixmap(m_discRect.topLeft(), m_disc);
         }
     }
+    if(compact) {
+        // rounded square cover, like the artwork page (details-ref.jpg)
+        const double radius = m_theme->scale(14);
+        p.setRenderHint(QPainter::Antialiasing);
+        QPainterPath clip;
+        clip.addRoundedRect(QRectF{m_artRect}, radius, radius);
+        p.save();
+        p.setClipPath(clip);
+        p.drawPixmap(m_artRect.topLeft(), m_scaled);
+        p.restore();
+        return;
+    }
     p.drawPixmap(m_artRect.topLeft(), m_scaled);
+}
+
+// Vertical compact layout from details-ref.jpg: header (cover + disc, album, artist, accent bar) on
+// top, "ALBUM INFORMATION" below it, then the metadata card. Everything is centred vertically.
+DetailsWidget::CompactLayout DetailsWidget::compactLayout() const
+{
+    CompactLayout l;
+    const double w = width();
+    const double h = height();
+    if(w <= 0 || h <= 0) {
+        return l;
+    }
+
+    // Margins: 10% of the width on each side, so the content is 80% of the window. This is a fraction
+    // of the window, so it is not passed through scale() (which would double it on UHD).
+    const double margin   = w * 0.1;
+    const double contentW = w - margin * 2;
+
+    const double accentH    = m_theme->scale(5);
+    const double accentW    = m_theme->scale(92);
+    const double accentGap  = m_theme->scale(18);
+    const double headingGap = m_theme->scale(18);
+    const double cardGap    = m_theme->scale(18);
+
+    // Header: a square cover at ~33% of the window width, capped at 36% of the height. The disc is the
+    // same size and sticks out to the right by a third of its diameter (details-ref.jpg).
+    const double artSize  = std::min(w * 0.33, h * 0.36);
+    const double discSize = artSize;
+    const double discOut  = discSize / 3.0;
+
+    // Text column: right of the disc, in the space that is left
+    const double textLeft = margin + artSize + discOut + m_theme->scale(24);
+    const double textW    = std::max(0.0, margin + contentW - textLeft);
+
+    // Album: large upper case; a long title first shrinks the font, and only then gets elided
+    const double albumBase = m_theme->hdQhd4k(38, 40, 42);
+    const double albumMin  = m_theme->hdQhd4k(24, 26, 28);
+    const QString album    = m_theme->track().album().toUpper();
+    l.albumFont            = m_theme->helvetica(u"65 Medium"_s, albumBase);
+    if(textW > 0) {
+        for(double size = albumBase; size >= albumMin; size -= 1.0) {
+            const QFont candidate = m_theme->helvetica(u"65 Medium"_s, size);
+            l.albumFont           = candidate;
+            if(album.isEmpty()) {
+                break;
+            }
+            const QFontMetricsF fm{candidate};
+            if(fm.boundingRect(QRectF{0, 0, textW, 10000}, Qt::TextWordWrap, album).height() <= fm.lineSpacing() * 2) {
+                break;
+            }
+        }
+    }
+    l.artistFont  = m_theme->helvetica(u"45 Light"_s, m_theme->hdQhd4k(26, 28, 30));
+    l.headingFont = m_theme->helvetica(u"55 Roman"_s, m_theme->hdQhd4k(16, 17, 18));
+    l.headingFont.setLetterSpacing(QFont::AbsoluteSpacing, m_theme->scale(2));
+    l.keyFont   = m_theme->helvetica(u"55 Roman"_s, m_theme->hdQhd4k(17, 18, 18));
+    l.valueFont = m_theme->helvetica(u"45 Light"_s, m_theme->hdQhd4k(17, 18, 18) + 1);
+
+    const QFontMetricsF albumFm{l.albumFont};
+    const QFontMetricsF artistFm{l.artistFont};
+    const QFontMetricsF headingFm{l.headingFont};
+
+    const double headerH = std::max(artSize, albumFm.lineSpacing() * 2 + artistFm.height() + accentGap + accentH);
+
+    const double headingH = headingFm.height();
+    const double rowMin   = m_theme->scale(30);
+    const double rowMax   = m_theme->scale(42);
+
+    // The card holds as many of gridRows() as fit: rows are 42 high, shrunk towards 30 when needed,
+    // and whatever still does not fit is dropped (the order is kept). The card is sized to its
+    // content, and the whole page is centred vertically.
+    const int total   = static_cast<int>(gridRows().size());
+    const double room = h - headerH - headingGap - headingH - cardGap - m_theme->scale(8);
+    double rowHeight  = rowMax;
+    if(total > 0 && room / total < rowMax) {
+        rowHeight = std::max(rowMin, room / total);
+    }
+    int shown = total;
+    if(total > 0) {
+        shown = std::min(total, std::max(1, static_cast<int>(std::floor(room / rowHeight))));
+    }
+    const double cardH = shown > 0 ? shown * rowHeight : 0.0;
+    const double totalH = headerH + headingGap + headingH + cardGap + cardH;
+    const double top    = std::max(0.0, (h - totalH) / 2.0);
+
+    // Header: cover on the left, disc behind it sticking out to the right
+    l.art = QRectF{margin, top, artSize, artSize};
+    l.disc = QRectF{margin + artSize - discSize + discOut, top, discSize, discSize};
+
+    // Text column: right of the disc, in the space that is left
+    const double textH   = albumFm.lineSpacing() * 2 + artistFm.height() + accentGap + accentH;
+    const double textTop = top + std::max(0.0, (artSize - textH) / 2.0);
+    l.album              = QRectF{textLeft, textTop, textW, albumFm.lineSpacing() * 2};
+    l.artist             = QRectF{textLeft, l.album.bottom(), textW, artistFm.height()};
+    l.accentBar          = QRectF{textLeft, l.artist.bottom() + accentGap, std::min(accentW, textW), accentH};
+
+    l.heading = QRectF{margin, top + headerH + headingGap, contentW, headingH};
+    l.card    = QRectF{margin, l.heading.bottom() + cardGap, contentW, cardH};
+
+    l.rowHeight = rowHeight;
+    l.rows      = shown;
+    return l;
+}
+
+// The vertical compact Details page (details-ref.jpg). The cover and the disc are drawn per frame in
+// paintEvent (the disc spins), so this only paints the backdrop, the texts and the metadata card.
+void DetailsWidget::renderCompact(QPainter& p, const CompactLayout& l)
+{
+    if(l.art.isEmpty()) {
+        return;
+    }
+    const Track& t = m_theme->track();
+
+    // Disc shadow (static; the disc itself and the cover are drawn per frame in paintEvent)
+    if(!m_disc.isNull() && !m_discShadow.isNull()) {
+        p.drawPixmap(m_discRect.topLeft() + m_shadowOffset, m_discShadow);
+    }
+
+    // Album: upper case, light, up to two lines then elided
+    const QString album = t.album();
+    if(!album.isEmpty()) {
+        const QFontMetricsF fm{l.albumFont};
+        p.setFont(l.albumFont);
+        p.setPen(Glass::text());
+        p.drawText(l.album, Qt::TextWordWrap | Qt::AlignLeft | Qt::AlignTop,
+                   elideLines(fm, album.toUpper(), l.album.width(), 2));
+    }
+
+    // Artist: upper case, smaller and dimmed
+    const QString artist = t.artists().isEmpty() ? t.effectiveAlbumArtist() : t.artists().join(u", "_s);
+    if(!artist.isEmpty()) {
+        const QFontMetricsF fm{l.artistFont};
+        p.setFont(l.artistFont);
+        p.setPen(Glass::secondaryText());
+        p.drawText(l.artist, Qt::AlignLeft | Qt::AlignVCenter,
+                   fm.elidedText(artist.toUpper(), Qt::ElideRight, l.artist.width()));
+    }
+
+    // Accent bar under the artist
+    p.setRenderHint(QPainter::Antialiasing);
+    p.setPen(Qt::NoPen);
+    p.setBrush(m_theme->compactAccent());
+    p.drawRoundedRect(l.accentBar, l.accentBar.height() / 2.0, l.accentBar.height() / 2.0);
+
+    // Section heading
+    p.setFont(l.headingFont);
+    p.setPen(Glass::mutedText());
+    p.drawText(l.heading, Qt::AlignLeft | Qt::AlignVCenter, u"ALBUM INFORMATION"_s);
+
+    // Card: rounded, translucent fill with a hairline border
+    if(l.card.height() > 0) {
+        p.setBrush(QColor{255, 255, 255, 14});
+        p.setPen(QPen{QColor{255, 255, 255, 30}, 1.0});
+        p.drawRoundedRect(l.card, m_theme->scale(16), m_theme->scale(16));
+    }
+
+    // Rows: label on the left, value in a column starting at 42% of the card width
+    const auto rows = gridRows();
+    if(rows.empty() || l.rows <= 0) {
+        return;
+    }
+    const QFontMetricsF keyFm{l.keyFont};
+    const QFontMetricsF valueFm{l.valueFont};
+    const double padX      = m_theme->scale(20);
+    const double labelW    = l.card.width() * 0.42 - padX;
+    const double valueLeft = l.card.x() + l.card.width() * 0.42;
+    const double valueW    = l.card.right() - padX - valueLeft;
+    if(labelW <= 0 || valueW <= 0) {
+        return;
+    }
+
+    p.setRenderHint(QPainter::TextAntialiasing);
+    const int shown = std::min(static_cast<int>(rows.size()), l.rows);
+    for(int i{0}; i < shown; ++i) {
+        const auto& row = rows[static_cast<size_t>(i)];
+        const double y  = l.card.y() + i * l.rowHeight;
+        const QRectF cell{l.card.x() + padX, y, l.card.width() - padX * 2, l.rowHeight};
+
+        // The rating row is the only accented value
+        const QColor valueColour = row.label == "Rating"_L1 ? m_theme->compactAccent() : Glass::text();
+        p.setFont(l.keyFont);
+        p.setPen(Glass::mutedText());
+        p.drawText(QRectF{cell.x(), y, labelW, l.rowHeight}, Qt::AlignLeft | Qt::AlignVCenter,
+                   keyFm.elidedText(row.label, Qt::ElideRight, labelW));
+        if(!row.value.isEmpty()) {
+            p.setFont(l.valueFont);
+            p.setPen(valueColour);
+            p.drawText(QRectF{valueLeft, y, valueW, l.rowHeight}, Qt::AlignLeft | Qt::AlignVCenter,
+                       valueFm.elidedText(row.value, Qt::ElideRight, valueW));
+        }
+
+        // Separator between the rows, inset by 20 on both sides
+        if(i + 1 < shown) {
+            p.setPen(QPen{QColor{255, 255, 255, 25}, 1.0});
+            const double lineY = std::round(y + l.rowHeight) + 0.5;
+            p.drawLine(QPointF{l.card.x() + padX, lineY}, QPointF{l.card.right() - padX, lineY});
+        }
+    }
 }
 
 void DetailsWidget::renderStatic(QPainter& p)
@@ -684,10 +994,12 @@ void DetailsWidget::renderStatic(QPainter& p)
     // Compact layout: the same blurred cover as Lyrics, no solid Georgia background.
     if(compact) {
         m_theme->backdrop()->paint(p, this);
+        if(m_theme->isPlaying()) {
+            renderCompact(p, compactLayout());
+        }
+        return;
     }
-    else {
-        p.fillRect(rect(), pal.g(u"bg"_s));
-    }
+    p.fillRect(rect(), pal.g(u"bg"_s));
 
     if(!m_theme->isPlaying()) {
         return;

@@ -4,7 +4,15 @@
 
 #include <QBasicTimer>
 #include <QElapsedTimer>
+#include <QFont>
+#include <QImage>
 #include <QPixmap>
+#include <QPoint>
+#include <QRect>
+#include <QRectF>
+#include <QString>
+
+#include <vector>
 
 namespace Fooyin::Georgia {
 class GeorgiaTheme;
@@ -44,10 +52,31 @@ private:
         bool logoOnly{false};
     };
 
+    //! rectangles of the vertical compact layout (details-ref.jpg): header on top, metadata card below
+    struct CompactLayout
+    {
+        QRectF art;         //!< square cover, rounded, left of the header
+        QRectF disc;        //!< disc behind the cover, sticking out to the right
+        QRectF album;       //!< album title, right of the disc
+        QRectF artist;      //!< artist under the title
+        QRectF accentBar;   //!< accent bar under the artist
+        QRectF heading;     //!< "ALBUM INFORMATION"
+        QRectF card;        //!< metadata card
+        double rowHeight{0};
+        int rows{0};        //!< how many grid rows fit in the card (the rest is dropped, order kept)
+        QFont albumFont;
+        QFont artistFont;
+        QFont headingFont;
+        QFont keyFont;
+        QFont valueFont;
+    };
+
     void updateArt();
     void updateDiscArt();
     void updateSpin();
     void renderStatic(QPainter& p);
+    void renderCompact(QPainter& p, const CompactLayout& l);
+    [[nodiscard]] CompactLayout compactLayout() const;
     void invalidateStatic();
     [[nodiscard]] QImage findDiscArtImage() const;
     [[nodiscard]] std::vector<GridRow> gridRows() const;

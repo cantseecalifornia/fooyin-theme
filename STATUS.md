@@ -68,7 +68,7 @@ Playlist и Library — разные вещи, но занимают одно и
 - [x] 5в Всегда открываться в компактном размере — правки внесены, **не собрано**
 - [x] 5г Нижняя панель: кнопки крупнее, меньше пустоты — правки внесены, была красная сборка (4 x C2065, исправлено), **не собрано**
 - [x] 5д Полосы времени и громкости толще, ручка растёт при наведении — правки внесены, **не собрано**
-- [ ] 5е Раздел Details в компактном виде — не начата
+- [x] 5е Раздел Details в компактном виде — правки внесены, **не собрано**
 
 ## Заметки (только то, что нужно помнить следующей сессии)
 
@@ -991,6 +991,119 @@ Commit и Push — за человеком (сообщение: «Phase 5g+5d: b
 `georgiaplugin.cpp`: проверка `preCompact = !content.contains(LowerBarWidget::CompactLayoutKey)`.
 Откат = вернуть эти строки и удалить новые include/поля/методы; `CompactLayoutVersion` вернуть в 1.
 
+### Задача 5е: раздел Details в компактном виде (сделано, локально не собрано)
+
+Правки только в `src/detailswidget.cpp` и `src/detailswidget.h`. При выключенном компактном режиме
+не изменена ни одна строка старого поведения: компактная ветка добавляется ранним `return`/`if`, а
+`gridRows()` получает флаг `compact` и только подменяет подписи и форматы значений.
+
+1. **`detailswidget.h` — новый `struct CompactLayout`** (внутри класса, в `private`, рядом с
+   `GridRow`): `art`, `disc`, `album`, `artist`, `accentBar`, `heading`, `card` (`QRectF`),
+   `rowHeight`, `rows` (сколько строк влезло) и пять `QFont` (album/artist/heading/key/value).
+   Шрифты лежат в структуре, чтобы `compactLayout()` считал геометрию и рисование одними и теми же
+   метриками. Добавлены объявления `renderCompact(QPainter&, const CompactLayout&)` и
+   `compactLayout() const`; `artRect()` не менялся (его использует `MainPanelWidget::placeLyrics`).
+2. **`updateArt()`** — ранний `return` в компактном режиме: `m_artRect` берётся из
+   `compactLayout().art` (квадрат, ~33% ширины, не выше 36% высоты), обложка масштабируется в этот
+   квадрат. Широкая ветка (0.75 ширины, смещение 0.66) осталась дословно как была.
+3. **`updateDiscArt()`** — в компактном режиме `m_discRect` берётся из `compactLayout().disc`:
+   диск того же диаметра, что обложка, сдвинут вправо так, что выступает на треть диаметра.
+   `discSize` для рендера диска теперь берётся из `m_discRect.width()` (раньше — из высоты
+   обложки, что в компактном режиме дало бы неверный размер). Тень диска (`m_discShadow`) считается
+   как раньше и в компактном режиме рисуется в `renderCompact`.
+4. **`gridRows()`** — учёт компактного режима: подписи `Rel. Date` → `Release date`,
+   `Playing List` → `Playing list` (остальные как есть, без прописных); даты `Added`/`Last Played`
+   без возраста в скобках (`compactDate`, только `ГГГГ-ММ-ДД`); `Rel. Date` — только первые 10
+   символов; номер трека `10 / 13` (с пробелами); логотипы кодека, каналов и флаг страны в
+   компактном режиме не подставляются — везде текст. Строка `Data` (`940 kbps · 14.0 MB`) уже была
+   в таком виде, менять не потребовалось. Порядок строк сохранён.
+5. **`compactLayout()`** — вся вертикальная раскладка: поля по 10% `W` с каждой стороны; шапка
+   (обложка + диск, название прописными ~38 px с уменьшением шрифта при длинном названии, артист
+   прописными ~26 px приглушённым цветом, акцентная полоска 92x5 скруглённая); заголовок
+   `ALBUM INFORMATION` с `QFont::AbsoluteSpacing 2`; карточка со строками высотой 42 (сжимаются до
+   30), строки берутся из `gridRows()` — сколько помещается, столько и рисуется. Всё содержимое
+   центрируется по высоте виджета равными отступами сверху и снизу.
+6. **`renderCompact()`** — фон рисует `m_theme->backdrop()->paint(p, this)` (как в 4г), затем тень
+   диска, название/артист/акцентная полоска, заголовок, карточка (`QColor{255,255,255,14}` +
+   рамка `QColor{255,255,255,30}`, радиус 16) и строки: подпись приглушённым `Glass::mutedText()`,
+   значение `Glass::text()` (кроме `Rating` — акцент), разделители `QColor{255,255,255,25}` с
+   отступом 20 по краям. Колонка значений начинается на 42% ширины карточки. `drawTimeline` в
+   компактном режиме не вызывается (в `renderStatic` до него управление не доходит).
+7. **`paintEvent`** — обложка в компактном режиме рисуется со скруглением 14 px
+   (`QPainterPath::addRoundedRect` + `setClipPath`), диск вращается как раньше (`m_discAngle`).
+   Проверка «диск не выше обложки» для компактного режима ослаблена намеренно: там диск шире
+   обложки, и старое условие отбросило бы его.
+8. **Подписка на `compactModeChanged`** в конструкторе теперь вызывает `updateArt()`, а не только
+   `invalidateStatic()`: прямоугольники обложки и диска зависят от режима. Вторая подписка
+   (`Backdrop::changed` → `invalidateStatic`) не менялась.
+
+**Проверка include (обязательная по `TASKS_5.md`).** Классы, использованные в правленых файлах как
+полный тип, и их заголовки:
+- `detailswidget.h`: добавлены `#include <QFont>` (`QFont` в полях `CompactLayout`), `<QImage>`
+  (поле `m_discSource` — был подключён транзитивно), `<QPoint>` (`m_shadowOffset`), `<QRect>`
+  (`m_artRect`, `m_discRect`), `<QRectF>` (`CompactLayout`), `<QString>` (`GridRow`), `<vector>`
+  (`std::vector<GridRow>`). Всё это используется в объявлениях, то есть как полный тип.
+- `detailswidget.cpp`: добавлены `#include <QDate>` (`QDate::fromString/currentDate`),
+  `<QFont>` (`QFont::AbsoluteSpacing`, локальные `QFont`), `<QFontMetricsF>` (`QFontMetricsF` —
+  раньше приходил через `<QPainter>`), `<QHash>` (таблицы подписей и кодеков), `<QImage>`,
+  `<QPen>` (`QPen{...}`), `<QPointF>` (`QPointF{...}`), `<QRect>`, `<QRectF>`, `<QSize>`,
+  `<QStringList>`, `<algorithm>` (`std::clamp`/`std::min`/`std::max`), `<cmath>` (`std::floor`,
+  `std::round`, `std::fmod`), `<vector>` (`std::vector`).
+- `QPainterPath` (скругление обложки) — `#include <QPainterPath>` уже был.
+- `QColor`, `QDateTime`, `QDir`, `QFile`, `QFileInfo`, `QJsonDocument`, `QJsonObject`,
+  `QTextLayout`, `QPainter`, `QMouseEvent`, `QWheelEvent`, `QScreen`, `QTimerEvent` — уже были.
+- `Backdrop` (`backdrop()->paint`) — `#include "backdropwidget.h"` уже был (добавлен в 4г).
+- `Glass` (`Glass::text/secondaryText/mutedText`) — `#include "glassstyle.h"` уже был (4г).
+- `GeorgiaTheme` (`compactMode()`, `compactAccent()`, `backdrop()`) — `#include "georgiatheme.h"` был.
+- `Track` (`album()`, `artists()`, `effectiveAlbumArtist()`, `trackNumber()`, `addedTime()` и т.д.) —
+  `#include <core/track.h>` был; все использованные методы уже встречаются в этом же файле или в
+  других файлах проекта (`effectiveAlbumArtist` — в `librarywidget.cpp`, `playlistwidget.cpp`,
+  `lyricswidget.cpp`). Новых имён API не выдумано.
+- `Palette` — через `georgiatheme.h` → `colorengine.h`, как и раньше.
+Новых полей класса не добавлено, поэтому размер `DetailsWidget` не изменился.
+
+**Локально не собрано** (правило 2). На компьютер человека ничего не устанавливалось (правило 1).
+Commit и Push — за человеком (сообщение: «Phase 5e: compact Details page»).
+
+**Что НЕ проверено.**
+- Компиляция и линковка 5е на GitHub не запускались. В частности компилятором не проверено, что
+  `struct CompactLayout` с `QFont`-полями, возвращаемый по значению из `compactLayout() const`,
+  и `[[nodiscard]]` на нём компилируются так, как задумано (проверено только чтением).
+- Визуально не проверено главное: похожа ли страница на `docs/details-ref.jpg`. Сам файл
+  `docs/details-ref.jpg` в песочнице **отсутствует** (в репозитории есть только
+  `docs/screenshots/{main,library,details}.jpg`), поэтому макет собран по текстовому описанию из
+  задания, а не по картинке. Если у человека есть `details-ref.jpg`, сверить надо в первую очередь
+  пропорции шапки и высоту карточки.
+- Не проверено, помещаются ли строки карточки на ширинах 480/720/1000: арифметика посчитана, но на
+  живом окне не смотрелась. При 480 px логической ширины колонка значений получается узкой
+  (карточка 384 px, значения ~180 px), поэтому длинные значения обрезаются многоточием — это
+  заложено в код (`QFontMetricsF::elidedText`), но не проверено, что обрезка выглядит прилично.
+- Не проверено, что шрифт названия уменьшается до читаемого: цикл уменьшает кегль от 38 до 24 с
+  шагом 1, но подбор на реальных длинных названиях не проверялся.
+- Не проверено, вращается ли диск в новом положении (проверка «диск не выше обложки» для
+  компактного режима ослаблена) и не выходит ли он за правый край: диск выступает на треть
+  диаметра, а текстовая колонка начинается сразу за ним.
+- Не проверено, не конфликтует ли `placeLyrics()` с новым `artRect()`: в компактном режиме
+  `m_artRect` теперь квадрат 33% ширины, а не «левая половина», поэтому тексты песен поверх Details
+  могут лечь в другой прямоугольник, чем раньше.
+- Не проверено, перерисовывается ли страница при переключении компактного режима на лету
+  (`setCompactMode()` эмитит `compactModeChanged` только при реальном изменении значения).
+
+### Задача 5е: что было до правки (для отката)
+
+`detailswidget.h`: не было `struct CompactLayout`, `renderCompact()`, `compactLayout()`; не было
+include `<QFont>`, `<QImage>`, `<QPoint>`, `<QRect>`, `<QRectF>`, `<QString>`, `<vector>`.
+`detailswidget.cpp`: не было include `<QDate>`, `<QFont>`, `<QFontMetricsF>`, `<QHash>`, `<QImage>`,
+`<QPen>`, `<QPointF>`, `<QRect>`, `<QRectF>`, `<QSize>`, `<QStringList>`, `<algorithm>`, `<cmath>`,
+`<vector>`; не было функций `compactDate`, `compactLabel`, `elideLines`; `updateArt()` считал
+обложку только по широкой формуле; `updateDiscArt()` объявлял `const int discSize` в начале и
+`m_discRect` всегда по формуле `amount = 0.455`; `gridRows()` не знал про компактный режим
+(подписи, даты с возрастом, `10/13` без пробелов, логотипы кодека/каналов и флаг страны всегда);
+`renderStatic` в компактном режиме только заливал `Backdrop`; `paintEvent` рисовал обложку без
+скругления и проверял `m_discRect.height() <= m_artRect.height()`; подписка на `compactModeChanged`
+вызывала `invalidateStatic`. Откат = вернуть эти строки и удалить перечисленные include/структуры/
+методы.
+
 ## Карта кода
 
 **Сборка.** `CMakeLists.txt` — в `fooyin-georgia-main/` (корень CMake, не корень git). Workflow — только `.github/workflows/build.yml` **в корне репозитория** (в подпапке GitHub его не видит); для `run:` задан `defaults.run.working-directory: fooyin-georgia-main`.
@@ -1026,7 +1139,7 @@ Commit и Push — за человеком (сообщение: «Phase 5g+5d: b
   `Glass::rowAccent(accent)` + боковая отметка акцентом. Макет списка не менялся.
 - `librarywidget.cpp/.h` — библиотека fooyin в оформлении Georgia. **После 4г:** в компактном режиме фон — общий `Backdrop`, цвета из `glassstyle.h`; раскраска поиска вынесена в лямбду `applySearchPalette`; `rowStripes` отключены.
 - `explorerwidget.cpp/.h` — панель Library Explorer (`QWidget`, не `FyWidget`). **После 4г:** в `updateColours()` при компактном режиме структура `Colours m_col` переопределяется цветами из `glassstyle.h`; фон — общий `Backdrop`.
-- `detailswidget.cpp/.h` — вкладка Details (`struct GridRow`). **После 4г:** `renderStatic` в компактном режиме рисует общий `Backdrop`, не рисует `detailsBg` и тень диска, берёт белые логотипы; подписки на `Backdrop::changed`/`compactModeChanged` идут на `invalidateStatic` (статика кэшируется).
+- `detailswidget.cpp/.h` — вкладка Details (`struct GridRow`). **После 4г:** `renderStatic` в компактном режиме рисует общий `Backdrop`, не рисует `detailsBg` и тень диска, берёт белые логотипы; подписки на `Backdrop::changed`/`compactModeChanged` идут на `invalidateStatic` (статика кэшируется). **После 5е:** в компактном режиме отдельный вертикальный макет — `struct CompactLayout` (прямоугольники + шрифты) считается в `compactLayout()`, рисуется в `renderCompact()`; `updateArt()`/`updateDiscArt()` берут `m_artRect`/`m_discRect` из него (квадратная обложка ~33% ширины, диск выступает на треть вправо); `gridRows()` в компактном режиме подменяет подписи (`Release date`, `Playing list`), убирает возраст дат и логотипы, даёт `10 / 13`; `paintEvent` скругляет обложку на 14 px; подписка на `compactModeChanged` вызывает `updateArt()`.
 - `biographywidget.cpp/.h` — биография артиста, текст по сети (`QNetworkAccessManager`). **После 4г:** в компактном режиме фон — общий `Backdrop`, текст светлый.
 - `glassstyle.h` — **новый в 4г.** Пространство имён `Glass` (7 inline-функций цвета) — единый источник цветов компактного режима для Library, Biography, Details, Explorer (и ориентир для Lyrics). В `CMakeLists.txt` добавлен в `SOURCES`.
 
