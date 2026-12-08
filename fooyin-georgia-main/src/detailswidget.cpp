@@ -830,7 +830,8 @@ void DetailsWidget::paintEvent(QPaintEvent* /*event*/)
 }
 
 // Vertical compact layout from details-ref.jpg: header (cover + disc, album, artist, accent bar) on
-// top, "ALBUM INFORMATION" below it, then the metadata card. Everything is centred vertically.
+// top, "ALBUM INFORMATION" below it, then the metadata card. The header sits at a fixed vertical
+// position (the page is centred against a full five-row card), and the card only grows downwards.
 DetailsWidget::CompactLayout DetailsWidget::compactLayout() const
 {
     CompactLayout l;
@@ -895,11 +896,20 @@ DetailsWidget::CompactLayout DetailsWidget::compactLayout() const
     const double rowMin   = m_theme->scale(30);
     const double rowMax   = m_theme->scale(42);
 
-    // The card holds as many of gridRows() as fit: rows are 42 high, shrunk towards 30 when needed,
-    // and whatever still does not fit is dropped (the order is kept). The card is sized to its
-    // content, and the whole page is centred vertically.
+    // The header keeps a fixed vertical position: the page is centred against a *full* card
+    // (CardRowsMax rows at rowMax), never against the actual card. The number of rows only changes
+    // cardH below, so the cover, the disc, the album, the artist and the accent bar never move when
+    // rows appear or disappear.
+    constexpr int CardRowsMax = 5; // gridRows() limits the compact card to five rows
+    const double cardRefH  = CardRowsMax * rowMax;
+    const double totalRefH = headerH + headingGap + headingH + cardGap + cardRefH;
+    const double top       = std::max(0.0, (h - totalRefH) / 2.0);
+
+    // The card holds as many of gridRows() as fit below the fixed header: rows are 42 high, shrunk
+    // towards 30 when needed, and whatever still does not fit is dropped (the order is kept). The
+    // card is sized to its content, so it only grows downwards and never pushes the header up.
     const int total   = static_cast<int>(gridRows().size());
-    const double room = h - headerH - headingGap - headingH - cardGap - m_theme->scale(8);
+    const double room = h - top - headerH - headingGap - headingH - cardGap - m_theme->scale(8);
     double rowHeight  = rowMax;
     if(total > 0 && room / total < rowMax) {
         rowHeight = std::max(rowMin, room / total);
@@ -909,8 +919,6 @@ DetailsWidget::CompactLayout DetailsWidget::compactLayout() const
         shown = std::min(total, std::max(1, static_cast<int>(std::floor(room / rowHeight))));
     }
     const double cardH = shown > 0 ? shown * rowHeight : 0.0;
-    const double totalH = headerH + headingGap + headingH + cardGap + cardH;
-    const double top    = std::max(0.0, (h - totalH) / 2.0);
 
     // Header: cover on the left, disc behind it sticking out to the right
     l.art = QRectF{margin, top, artSize, artSize};
