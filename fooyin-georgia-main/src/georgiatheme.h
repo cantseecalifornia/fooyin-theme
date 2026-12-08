@@ -86,6 +86,9 @@ public:
     void setDetailsShown(bool shown);
     [[nodiscard]] bool lyricsShown() const; // grm.ui.displayLyrics
     void setLyricsShown(bool shown);
+    //! compact layout: the top menu's Playlist button opens the playlist as a full page over the art
+    [[nodiscard]] bool playlistShown() const;
+    void setPlaylistShown(bool shown);
 
     // grSet.spinDiscArt (persisted in fooyin.conf as Georgia/SpinDiscArt)
     [[nodiscard]] bool spinDiscArt() const;
@@ -168,6 +171,7 @@ private:
     bool m_detailsShown{false};
     SidePanel m_sidePanel{SidePanel::Playlist};
     bool m_lyricsShown{false};
+    bool m_playlistShown{false};
     std::unique_ptr<Backdrop> m_backdrop;
 };
 } // namespace Fooyin::Georgia

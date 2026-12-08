@@ -1,6 +1,8 @@
 #include "playlistwidget.h"
 
+#include "backdropwidget.h"
 #include "georgiatheme.h"
+#include "glassstyle.h"
 
 #include <core/player/playercontroller.h>
 #include <core/playlist/playlist.h>
@@ -14,7 +16,10 @@
 #include <utils/actions/widgetcontext.h>
 
 #include <QCollator>
+#include <QColor>
 #include <QContextMenuEvent>
+#include <QFont>
+#include <QFontMetricsF>
 #include <QJsonObject>
 #include <QApplication>
 #include <QDragEnterEvent>
@@ -24,9 +29,16 @@
 #include <QMimeData>
 #include <QMenu>
 #include <QPainter>
+#include <QPen>
+#include <QPixmap>
+#include <QPointF>
+#include <QRect>
+#include <QRectF>
 #include <QRegularExpression>
+#include <QSize>
 #include <QTimer>
 #include <QTimerEvent>
+#include <QVariant>
 
 #include <random>
 
@@ -174,6 +186,10 @@ PlaylistWidget::PlaylistWidget(GeorgiaTheme* theme, PlaylistHandler* playlistHan
                      [this](const QVariant& value) { setScroll(value.toInt()); });
 
     QObject::connect(m_theme, &GeorgiaTheme::paletteChanged, this, qOverload<>(&QWidget::update));
+    // compact layout: the panel paints the shared blurred backdrop, which crossfades on a track
+    // change, and the row colours follow the accent
+    QObject::connect(m_theme->backdrop(), &Backdrop::changed, this, qOverload<>(&QWidget::update));
+    QObject::connect(m_theme, &GeorgiaTheme::compactModeChanged, this, qOverload<>(&QWidget::update));
     QObject::connect(m_theme, &GeorgiaTheme::trackChanged, this, [this]() {
         update();
         scrollToPlaying();
@@ -658,7 +674,14 @@ void PlaylistWidget::paintEvent(QPaintEvent* /*event*/)
     QPainter p{this};
     p.setRenderHint(QPainter::TextAntialiasing);
     const Palette& pal = m_theme->palette();
-    p.fillRect(rect(), pal.p(u"bg"_s));
+    const bool compact = m_theme->compactMode();
+    // Compact layout: the same blurred cover as Library, Lyrics and the other panels, no solid fill.
+    if(compact) {
+        m_theme->backdrop()->paint(p, this);
+    }
+    else {
+        p.fillRect(rect(), pal.p(u"bg"_s));
+    }
 
     const QRect list = listRect();
     p.save();
@@ -685,7 +708,8 @@ void PlaylistWidget::paintEvent(QPaintEvent* /*event*/)
     if((m_dragging || m_externalDrag) && m_dropLineY >= 0) {
         const int y = list.top() + m_dropLineY - m_scroll;
         p.fillRect(QRect{0, y - 1, width(), 2},
-                   m_dropBoundary ? pal.p(u"row_drag_line_reached"_s) : pal.p(u"row_drag_line"_s));
+                   compact ? m_theme->compactAccent()
+                           : (m_dropBoundary ? pal.p(u"row_drag_line_reached"_s) : pal.p(u"row_drag_line"_s)));
     }
     p.restore();
 
@@ -715,8 +739,10 @@ void PlaylistWidget::paintEvent(QPaintEvent* /*event*/)
 void PlaylistWidget::drawPlman(QPainter& p)
 {
     const Palette& pal = m_theme->palette();
+    const bool compact = m_theme->compactMode();
     const int h        = rowHeight();
-    p.fillRect(QRect{0, 0, width(), plmanHeight()}, pal.p(u"plman_bg"_s, pal.p(u"bg"_s)));
+    const QRect band{0, 0, width(), plmanHeight()};
+    p.fillRect(band, compact ? Glass::hover() : pal.p(u"plman_bg"_s, pal.p(u"bg"_s)));
     if(m_plmanAlpha <= 0) {
         return; // autoHidePlman
     }
@@ -739,7 +765,7 @@ void PlaylistWidget::drawPlman(QPainter& p)
     }
 
     const QFont font = m_theme->font(u"Segoe UI"_s, {}, m_theme->hdQhd4k(12, 14, 14));
-    QColor colour    = pal.p(u"plman_text_hovered"_s);
+    QColor colour    = compact ? Glass::secondaryText() : pal.p(u"plman_text_hovered"_s);
     colour.setAlphaF(colour.alphaF() * m_plmanAlpha / 255.0);
     p.setFont(font);
     p.setPen(colour);
@@ -830,7 +856,9 @@ void PlaylistWidget::drawScrollbar(QPainter& p)
         return;
     }
     const Palette& pal = m_theme->palette();
-    const QColor thumb = (m_scrollDrag || m_scrollbarHover) ? pal.p(u"sbar_thumb_hovered"_s) : pal.p(u"sbar_thumb_normal"_s);
+    const QColor thumb = m_theme->compactMode() ? Glass::scrollbar()
+                          : (m_scrollDrag || m_scrollbarHover) ? pal.p(u"sbar_thumb_hovered"_s)
+                                                               : pal.p(u"sbar_thumb_normal"_s);
     p.fillRect(scrollbarThumb(), thumb);
 }
 
@@ -844,16 +872,19 @@ void PlaylistWidget::drawHeader(QPainter& p, const Item& item, int y)
     }
     const Track& t     = *trackOpt;
     const Palette& pal = m_theme->palette();
+    const bool compact = m_theme->compactMode();
+    const QColor accent = m_theme->compactAccent();
     const double w     = width();
     const double h     = item.h;
     const bool playing = groupIsPlaying(item.group);
     const QString state = playing ? u"playing"_s : u"normal"_s;
 
-    const QColor artistColour = pal.p(u"header_artist_"_s + state);
-    const QColor albumColour  = pal.p(u"header_album_"_s + state);
-    const QColor infoColour   = pal.p(u"header_info_"_s + state);
-    const QColor dateColour   = pal.p(u"header_date_"_s + state);
-    const QColor lineColour   = pal.p(u"header_line_"_s + state);
+    // compact layout: light glass text on the shared backdrop; the playing album carries the accent
+    const QColor artistColour = compact ? (playing ? accent : Glass::text()) : pal.p(u"header_artist_"_s + state);
+    const QColor albumColour  = compact ? Glass::secondaryText() : pal.p(u"header_album_"_s + state);
+    const QColor infoColour   = compact ? Glass::mutedText() : pal.p(u"header_info_"_s + state);
+    const QColor dateColour   = compact ? Glass::mutedText() : pal.p(u"header_date_"_s + state);
+    const QColor lineColour   = compact ? Glass::line() : pal.p(u"header_line_"_s + state);
 
     const double headerFont = m_theme->hdQhd4k(15, 17, 17);
     const double rowFont    = m_theme->hdQhd4k(12, 14, 14);
@@ -869,8 +900,10 @@ void PlaylistWidget::drawHeader(QPainter& p, const Item& item, int y)
 
     if(playing) {
         const bool scrollbar = m_contentHeight > listRect().height() && scrollbarVisible();
-        p.fillRect(QRectF{0, 0, scrollbar ? w - m_theme->scale(12) : w, h}, pal.p(u"header_nowplaying_bg"_s));
-        p.fillRect(QRectF{0, 0, m_theme->scale(8), h}, pal.p(u"header_sideMarker"_s));
+        p.fillRect(QRectF{0, 0, scrollbar ? w - m_theme->scale(12) : w, h},
+                   compact ? Glass::rowAccent(accent) : pal.p(u"header_nowplaying_bg"_s));
+        p.fillRect(QRectF{0, 0, m_theme->scale(8), h},
+                   compact ? accent : pal.p(u"header_sideMarker"_s));
     }
 
     const auto text = [&p](const QString& str, const QFont& font, const QColor& colour, const QRectF& box,
@@ -918,7 +951,7 @@ void PlaylistWidget::drawHeader(QPainter& p, const Item& item, int y)
         }
         else {
             p.setFont(coverFont);
-            p.setPen(playing ? artistColour : pal.p(u"row_title_normal"_s));
+            p.setPen(playing ? artistColour : (compact ? Glass::mutedText() : pal.p(u"row_title_normal"_s)));
             p.drawText(QRectF{boxX, boxY, boxSize, boxSize}, Qt::AlignCenter, loaded ? u"NO COVER"_s : u"LOADING"_s);
         }
         p.setPen(QPen{lineColour, 1});
@@ -1040,6 +1073,8 @@ void PlaylistWidget::drawDiscHeader(QPainter& p, const Item& item, int y)
         return;
     }
     const Palette& pal = m_theme->palette();
+    const bool compact = m_theme->compactMode();
+    const QColor accent = m_theme->compactAccent();
     const double w     = width();
     const double h     = item.h;
     const bool uhd     = m_theme->resolution() == GeorgiaTheme::Res::UHD;
@@ -1054,13 +1089,15 @@ void PlaylistWidget::drawDiscHeader(QPainter& p, const Item& item, int y)
     }
 
     const QFont font   = m_theme->font(u"Segoe UI"_s, {}, m_theme->hdQhd4k(12, 14, 14));
-    const QColor colour = selected ? pal.p(u"row_title_selected"_s) : pal.p(u"row_title_normal"_s);
+    const QColor colour = compact ? (selected ? accent : Glass::secondaryText())
+                                  : (selected ? pal.p(u"row_title_selected"_s) : pal.p(u"row_title_normal"_s));
 
     p.save();
     p.translate(0, y);
     p.setRenderHint(QPainter::Antialiasing, false);
     if(selected) {
-        p.fillRect(QRectF{0, 0, m_theme->scale(8), h - 1}, pal.p(u"row_sideMarker"_s));
+        p.fillRect(QRectF{0, 0, m_theme->scale(8), h - 1},
+                   compact ? accent : pal.p(u"row_sideMarker"_s));
     }
 
     const double curX     = m_theme->scale(20);
@@ -1082,7 +1119,7 @@ void PlaylistWidget::drawDiscHeader(QPainter& p, const Item& item, int y)
     const double lineX1 = uhd ? curX + discW + 5 : curX + discW - 5;
     const double lineX2 = uhd ? w - tracksW - 40 : w - tracksW - 10;
     if(lineX2 > lineX1) {
-        p.setPen(QPen{pal.p(u"row_disc_subheader_line"_s), 1});
+        p.setPen(QPen{compact ? Glass::line() : pal.p(u"row_disc_subheader_line"_s), 1});
         p.drawLine(QPointF{lineX1, lineY}, QPointF{lineX2, lineY});
     }
     p.restore();
@@ -1098,6 +1135,8 @@ void PlaylistWidget::drawRow(QPainter& p, const Item& item, int y)
     }
     const Track& t       = *trackOpt;
     const Palette& pal   = m_theme->palette();
+    const bool compact   = m_theme->compactMode();
+    const QColor accent  = m_theme->compactAccent();
     const double x       = 0;
     const double w       = width();
     const double h       = item.h;
@@ -1118,23 +1157,31 @@ void PlaylistWidget::drawRow(QPainter& p, const Item& item, int y)
     p.translate(0, y);
     p.setRenderHint(QPainter::Antialiasing, false);
 
-    QColor titleColour = hovered ? pal.p(u"row_title_hovered"_s) : pal.p(u"row_title_normal"_s);
+    QColor titleColour = compact ? Glass::secondaryText()
+                        : hovered ? pal.p(u"row_title_hovered"_s)
+                                  : pal.p(u"row_title_normal"_s);
 
     if(selected) {
-        titleColour = pal.p(u"row_title_selected"_s);
+        titleColour = compact ? Glass::text() : pal.p(u"row_title_selected"_s);
         if(!playing) {
-            p.setPen(QPen{pal.p(u"row_selection_frame"_s), 1});
+            p.setPen(QPen{compact ? Glass::line() : pal.p(u"row_selection_frame"_s), 1});
             p.setBrush(Qt::NoBrush);
             const double frameW = scrollbar ? w - m_theme->scale(13) : w;
             p.drawRect(QRectF{x + 0.5, 0.5, frameW - 1, h - 1});
-            p.fillRect(QRectF{x, 0, m_theme->scale(8), h}, pal.p(u"row_sideMarker"_s));
+            p.fillRect(QRectF{x, 0, m_theme->scale(8), h},
+                       compact ? accent : pal.p(u"row_sideMarker"_s));
         }
     }
 
     if(playing) {
-        titleColour = pal.p(u"row_title_playing"_s);
-        p.fillRect(QRectF{x, 0, scrollbar ? w - m_theme->scale(12) : w, h}, pal.p(u"row_nowplaying_bg"_s));
-        p.fillRect(QRectF{x, 0, m_theme->scale(8), h}, pal.p(u"row_sideMarker"_s));
+        titleColour = compact ? accent : pal.p(u"row_title_playing"_s);
+        p.fillRect(QRectF{x, 0, scrollbar ? w - m_theme->scale(12) : w, h},
+                   compact ? Glass::rowAccent(accent) : pal.p(u"row_nowplaying_bg"_s));
+        p.fillRect(QRectF{x, 0, m_theme->scale(8), h},
+                   compact ? accent : pal.p(u"row_sideMarker"_s));
+    }
+    else if(compact && hovered && !selected) {
+        p.fillRect(QRectF{x, 0, scrollbar ? w - m_theme->scale(12) : w, h}, Glass::hover());
     }
 
     const auto drawText = [&p](const QString& str, const QFont& font, const QColor& colour, const QRectF& box,
@@ -1174,7 +1221,7 @@ void PlaylistWidget::drawRow(QPainter& p, const Item& item, int y)
             p.setFont(ratingFont);
             p.setPen(QColor{0, 0, 0, 100});
             p.drawText(QRectF{starX, 0, btnW + 1, h + 2}, Qt::AlignCenter, SymStarFull);
-            p.setPen(pal.p(u"row_rating_color"_s));
+            p.setPen(compact ? accent : pal.p(u"row_rating_color"_s));
             p.drawText(QRectF{starX, 0, btnW, h}, Qt::AlignCenter, SymStarFull);
             starX += btnW;
         }

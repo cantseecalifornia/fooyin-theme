@@ -40,6 +40,8 @@ const QString MinimizeKey{u"Minimize"_s};
 const QString MaximizeKey{u"Maximize"_s};
 const QString CloseKey{u"Close"_s};
 const QString OptionsKey{u"Options"_s};
+const QString BiographyKey{u"Biography"_s};
+const QString PlaylistKey{u"Playlist"_s};
 
 // Expanded top menu buttons (Georgia: File, Edit, View, Playback, Media, Help, Playlists, Options)
 struct MenuButton
@@ -103,8 +105,14 @@ TopMenuWidget::TopMenuWidget(GeorgiaTheme* theme, ActionManager* actionManager, 
     for(const QString& key : {MinimizeKey, MaximizeKey, CloseKey}) {
         m_buttons.push_back({key, captionGlyph(key)});
     }
+    // Compact layout: the same slot shows Playlist (the playlist page) instead of Biography.
+    updatePanelButtons();
 
     QObject::connect(m_theme, &GeorgiaTheme::paletteChanged, this, qOverload<>(&QWidget::update));
+    QObject::connect(m_theme, &GeorgiaTheme::compactModeChanged, this, [this]() {
+        updatePanelButtons();
+        update();
+    });
     // the backdrop crossfades on a track change
     QObject::connect(m_theme->backdrop(), &Backdrop::changed, this, qOverload<>(&QWidget::update));
 
@@ -223,6 +231,23 @@ void TopMenuWidget::zeroLayoutMargin(bool zero)
     else if(m_savedMargin.isValid()) {
         settings->set(key, m_savedMargin);
         m_savedMargin = {};
+    }
+}
+
+// Compact layout: the panel button that sits where Biography does opens the playlist page instead.
+// Biography itself is untouched: turning compact mode off restores its button and its panel.
+void TopMenuWidget::updatePanelButtons()
+{
+    const bool compact = m_theme->compactMode();
+    for(auto& btn : m_buttons) {
+        if(compact && btn.key == BiographyKey) {
+            btn.key   = PlaylistKey;
+            btn.label = PlaylistKey;
+        }
+        else if(!compact && btn.key == PlaylistKey) {
+            btn.key   = BiographyKey;
+            btn.label = BiographyKey;
+        }
     }
 }
 
@@ -645,6 +670,12 @@ void TopMenuWidget::openMenu(int index)
     }
     if(btn.key == "Biography"_L1) {
         m_theme->toggleSidePanel(GeorgiaTheme::SidePanel::Biography);
+        return;
+    }
+    // Compact layout: this button is "Playlist" and opens the playlist as a full page. Pressing it
+    // again returns to the album art, like the other panel buttons.
+    if(btn.key == "Playlist"_L1) {
+        m_theme->setPlaylistShown(!m_theme->playlistShown());
         return;
     }
     if(btn.key == "Rating"_L1) {

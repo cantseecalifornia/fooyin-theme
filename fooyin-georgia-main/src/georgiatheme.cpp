@@ -152,7 +152,16 @@ void GeorgiaTheme::setCompactMode(bool compact)
     if(compactMode() != compact) {
         m_settings->fileSet(u"Georgia/CompactMode"_s, compact);
         if(compact) {
+            // Biography has no button in the compact layout anymore: do not leave its page open
+            if(m_sidePanel == SidePanel::Biography) {
+                m_sidePanel = SidePanel::Playlist;
+            }
             m_backdrop->refresh();
+        }
+        else {
+            // the playlist page only exists in the compact layout: the wide layout shows the
+            // playlist beside the art again, so the full-page state must not survive
+            m_playlistShown = false;
         }
         emit compactModeChanged();
         emit panelChanged();
@@ -193,8 +202,36 @@ bool GeorgiaTheme::lyricsShown() const
 
 void GeorgiaTheme::setLyricsShown(bool shown)
 {
-    if(m_lyricsShown != shown) {
+    // lyrics are a page of their own in the compact layout: opening them closes the playlist page
+    const bool closePlaylist = shown && m_playlistShown;
+    if(closePlaylist) {
+        m_playlistShown = false;
+    }
+    if(m_lyricsShown != shown || closePlaylist) {
         m_lyricsShown = shown;
+        emit panelChanged();
+    }
+}
+
+bool GeorgiaTheme::playlistShown() const
+{
+    return m_playlistShown;
+}
+
+// Compact layout: the top menu's Playlist button (it replaces Biography there) opens the playlist as
+// a full page instead of the album art. It closes the other panel pages, and they close it.
+void GeorgiaTheme::setPlaylistShown(bool shown)
+{
+    if(shown && (m_detailsShown || m_lyricsShown || m_sidePanel != SidePanel::Playlist)) {
+        m_detailsShown  = false;
+        m_lyricsShown   = false;
+        m_sidePanel     = SidePanel::Playlist;
+        m_playlistShown = true;
+        emit panelChanged();
+        return;
+    }
+    if(m_playlistShown != shown) {
+        m_playlistShown = shown;
         emit panelChanged();
     }
 }
@@ -262,19 +299,24 @@ void GeorgiaTheme::toggleSidePanel(SidePanel panel)
     m_sidePanel    = (m_sidePanel == panel && !m_detailsShown && !m_lyricsShown) ? SidePanel::Playlist : panel;
     m_detailsShown = false;
     m_lyricsShown  = false; // Buttons.topLibrary/topBiography close the lyrics
+    m_playlistShown = false; // the compact playlist page is closed by the other panel buttons
     emit panelChanged();
 }
 
 void GeorgiaTheme::setDetailsShown(bool shown)
 {
     // Buttons.topDetails: closes the lyrics; with lyrics open the button shows Details rather than toggling
+    const bool closePlaylist = shown && m_playlistShown;
+    if(closePlaylist) {
+        m_playlistShown = false;
+    }
     if(m_lyricsShown) {
         m_lyricsShown  = false;
         m_detailsShown = true;
         emit panelChanged();
         return;
     }
-    if(m_detailsShown != shown) {
+    if(m_detailsShown != shown || closePlaylist) {
         m_detailsShown = shown;
         emit panelChanged();
     }
@@ -410,10 +452,11 @@ void GeorgiaTheme::handlePlayState(Player::PlayState state)
     m_playing = playing;
     if(!playing) {
         // returnToHomeOnPlaybackStop: back to the playlist view
-        if(m_detailsShown || m_lyricsShown || m_sidePanel != SidePanel::Playlist) {
-            m_detailsShown = false;
-            m_lyricsShown  = false;
-            m_sidePanel    = SidePanel::Playlist;
+        if(m_detailsShown || m_lyricsShown || m_playlistShown || m_sidePanel != SidePanel::Playlist) {
+            m_detailsShown  = false;
+            m_lyricsShown   = false;
+            m_playlistShown = false;
+            m_sidePanel     = SidePanel::Playlist;
             emit panelChanged();
         }
         ++m_generation;

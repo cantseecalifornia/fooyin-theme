@@ -64,6 +64,8 @@ private:
     };
 
     void layoutButtons();
+    //! compact layout: relabels the Biography slot as Playlist (and back)
+    void updatePanelButtons();
     [[nodiscard]] Qt::Edges edgesAt(const QPoint& globalPos) const;
     void triggerCaption(const QString& key);
     void setExpanded(bool expanded);
