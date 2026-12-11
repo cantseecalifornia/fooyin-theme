@@ -147,23 +147,6 @@ QColor blendColor(const QColor& from, const QColor& to, double t)
                             static_cast<float>(a));
 }
 
-// 6а: the volume slider is not linear in the player's volume. The setting is a plain amplitude
-// factor, while loudness is perceived roughly logarithmically, so a linear slider puts the
-// comfortable listening level at the very bottom (about 5% instead of the middle). A cubic curve
-// makes the middle of the slider a moderate level (about -18 dB, a common "comfortable" point)
-// while 100% stays the maximum. The inverse (cube root) places the handle, so the handle sits where
-// the slider position says even when the volume is changed from elsewhere, and it never jumps.
-double sliderToVolume(double pos)
-{
-    const double p = std::clamp(pos, 0.0, 1.0);
-    return p * p * p;
-}
-
-double volumeToSlider(double volume)
-{
-    return std::cbrt(std::clamp(volume, 0.0, 1.0));
-}
-
 // grTF.artist: $if3($meta(artist),%composer%,%performer%,%album artist%)
 QString trackArtist(const Fooyin::Track& t)
 {
@@ -740,8 +723,8 @@ void LowerBarWidget::paintEvent(QPaintEvent* /*event*/)
         p.setClipRect(QRectF{v.x() - 6, 0, (v.width() + 12) * m_volumeReveal, static_cast<double>(height())});
         p.setOpacity(m_volumeReveal);
         const double volume   = std::clamp(m_theme->settings()->value<Settings::Core::OutputVolume>(), 0.0, 1.0);
-        // 6а: the bar shows the slider position, so the cubic curve is undone here too.
-        const double fillW    = std::ceil(v.width() * volumeToSlider(volume));
+        // The bar shows the volume itself: the slider is linear in it.
+        const double fillW    = std::ceil(v.width() * volume);
         const bool uhd        = m_theme->resolution() == GeorgiaTheme::Res::UHD;
         const double pTop     = uhd ? 3 : 2;
         p.fillRect(QRectF{v.x() - m_theme->scale(2), v.y() + pTop, v.width() + m_theme->scale(2), v.height()},
@@ -884,11 +867,10 @@ void LowerBarWidget::paintCompact(QPainter& p, const Metrics& m)
     // * Volume bar: always on show in the compact layout, drawn like the seekbar * //
     {
         const QRectF& v     = m.volumeBar;
-        // 6а: the handle sits at the slider position, not at the plain volume, so the cubic volume
-        // curve (sliderToVolume) is undone here and the handle never jumps.
+        // The slider is linear in the volume: the handle sits at the volume itself, so it never jumps
+        // when the level is changed from elsewhere.
         const double volume  = std::clamp(m_theme->settings()->value<Settings::Core::OutputVolume>(), 0.0, 1.0);
-        const double slider  = volumeToSlider(volume);
-        const double fillW2  = std::floor(v.width() * slider);
+        const double fillW2  = std::floor(v.width() * volume);
 
         // 5д: the same growth as the seekbar, driven by its own hover state.
         const double volH    = compactSliderThickness(m, m_volumeHover);
@@ -1247,27 +1229,25 @@ void LowerBarWidget::setVolumeFromX(double x)
     const Metrics m = metrics();
     const double pos = std::clamp((x - m.volumeBar.x()) / m.volumeBar.width(), 0.0, 1.0);
     // Moving the slider by hand ends mute: the value it is set to is now the level the player should
-    // play at, so the saved "before mute" position is dropped and the glyph shows a speaker again.
+    // play at, so the saved "before mute" level is dropped and the glyph shows a speaker again.
     // Without the drop, a later click on the glyph at volume 0 would jump back to a level the person
     // had already left behind.
     m_muted            = false;
     m_volumeBeforeMute = 0;
-    // 6а: the slider position is converted through the cubic curve, so the middle of the slider
-    // is a moderate listening level and the right end stays the maximum.
-    m_theme->settings()->set<Settings::Core::OutputVolume>(sliderToVolume(pos));
+    // The slider is linear in the volume, so the position under the pointer is the level to set.
+    m_theme->settings()->set<Settings::Core::OutputVolume>(pos);
 }
 
 // Mute on the compact volume glyph. The player has no mute setting of its own in this theme, so mute
-// is "volume 0 plus the slider position that was in use": the first click remembers the position and
-// sets 0, the second one puts the remembered position back. Clicking at volume 0 without a remembered
-// position unmutes to the middle of the slider (0.5 as a slider position, i.e. 12.5% of the range),
-// so the glyph always does something audible.
+// is "volume 0 plus the level that was in use": the first click remembers the level and sets 0, the
+// second one puts the remembered level back. Clicking at volume 0 without a remembered level unmutes
+// to the middle of the slider (0.5, i.e. half the range), so the glyph always does something audible.
 void LowerBarWidget::toggleMute()
 {
     auto* settings = m_theme->settings();
     const double volume = std::clamp(settings->value<Settings::Core::OutputVolume>(), 0.0, 1.0);
     if(!m_muted && volume > 0.0) {
-        m_volumeBeforeMute = volumeToSlider(volume);
+        m_volumeBeforeMute = volume;
         m_muted            = true;
         settings->set<Settings::Core::OutputVolume>(0.0);
         // The slider fades from where it was to the left end and the glyph picks up the muted look
@@ -1275,10 +1255,10 @@ void LowerBarWidget::toggleMute()
         update();
         return;
     }
-    // Restore: the saved slider position, or the middle of the slider when nothing was saved.
-    const double slider = m_volumeBeforeMute > 0.0 ? m_volumeBeforeMute : 0.5;
-    m_muted             = false;
-    settings->set<Settings::Core::OutputVolume>(sliderToVolume(slider));
+    // Restore: the saved level, or the middle of the slider when nothing was saved.
+    const double restore = m_volumeBeforeMute > 0.0 ? m_volumeBeforeMute : 0.5;
+    m_muted              = false;
+    settings->set<Settings::Core::OutputVolume>(restore);
     update();
 }
 
@@ -1493,13 +1473,12 @@ void LowerBarWidget::wheelEvent(QWheelEvent* event)
     }
     if(buttonAt(pos) == Btn::Volume || ((compact() || m_showVolumeBar) && inVolumeBar(pos))) {
         // The wheel is a manual volume change as well, so it releases mute (the glyph stops showing
-        // the crossed-out speaker) and the saved "before mute" position is no longer relevant.
+        // the crossed-out speaker) and the saved "before mute" level is no longer relevant.
         m_muted = false;
-        // 6а: the notch moves the slider position, then the same curve maps it back to the volume,
-        // so the wheel and the handle feel the same at every level.
+        // The slider is linear in the volume, so a notch moves the volume itself by the same step at
+        // every level and the handle follows it one-to-one.
         const double v = m_theme->settings()->value<Settings::Core::OutputVolume>();
-        m_theme->settings()->set<Settings::Core::OutputVolume>(
-            sliderToVolume(std::clamp(volumeToSlider(v) + steps * 0.02, 0.0, 1.0)));
+        m_theme->settings()->set<Settings::Core::OutputVolume>(std::clamp(v + steps * 0.02, 0.0, 1.0));
         return;
     }
     if(inSeekbar(pos) && m_theme->isPlaying()) {

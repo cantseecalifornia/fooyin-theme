@@ -180,7 +180,8 @@ private:
     double m_volumeReveal{0};         // 0..1 slide-in progress
     QVariantAnimation* m_volumeAnim{nullptr};
     //! compact layout mute: true while the slider is held at zero by the volume glyph, and the
-    //! slider position (0..1) that was in use before, so a second click restores exactly that level
+    //! volume (0..1) that was in use before, so a second click restores exactly that level. The
+    //! slider is linear in the volume, so this is both the level and the slider position.
     bool m_muted{false};
     double m_volumeBeforeMute{0};
     bool m_showRemaining{false};
