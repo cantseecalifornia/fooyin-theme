@@ -2047,6 +2047,76 @@ std::floor(v.width() * slider);` с комментарием 6а; в `setVolumeF
 Откат = вернуть эти строки и обе функции; поле `m_volumeBeforeMute` и его тип менять не нужно
 (при прямой шкале там лежит то же число, что и раньше лежало как позиция).
 
+### Правка после 6ж: системный пункт Library скрыт из раскрытого Menu (сделано, локально не собрано)
+
+Пользователь попросил убрать дубль: при раскрытии `Menu` в верхней панели появлялись системные
+пункты fooyin, и рядом с панельной кнопкой `Library` оказывались две `Library`. Правки только в
+`src/topmenuwidget.cpp`; `src/topmenuwidget.h` не менялся. Другие разделы (панель, библиотека,
+поиск/навигация) не затронуты.
+
+1. **`MenuButtons` (анонимное пространство имён):** убран элемент
+   `MenuButton{"Library", Fooyin::Constants::Menus::Library}`. Теперь раскрытый `Menu` показывает
+   только `File, Edit, View, Layout, Playback, Help` — системного пункта `Library` в нём нет.
+   `m_buttons` и `layoutButtons()` / `paintEvent` / `buttonAt()` не менялись: список раскрытых
+   пунктов строится из `MenuButtons`, поэтому число кнопок и центрирование ряда пересчитываются
+   сами.
+2. **Панельная кнопка `Library` справа не тронута:** её клавиша `"Library"_L1` в
+   `m_buttons` по-прежнему добавляется в конструкторе (цикл `for(const QString& key :
+   {u"Details"_s, u"Library"_s, ...})`), ветка `openMenu` → `toggleSidePanel(SidePanel::Library)`,
+   правый клик по ней (`Library Explorer`), а также поиск и навигация в `LibraryWidget` не
+   изменялись.
+3. **Действия системного меню `Library` остались доступны.** В ветке `Options` в `openMenu`, сразу
+   после последнего пункта (`Fetch biographies...`), добавлен блок: берётся
+   `m_actionManager->actionContainer(Constants::Menus::Library)`, и если у него есть `QMenu` с
+   непустым списком действий, в меню `Options` добавляется подменю `Library tools`, в которое
+   переносятся те же `QAction` (`addActions(systemMenu->actions())`). Это сохраняет доступ к
+   сканированию (`Scan for changes`, `Reload tracks`), поиску, настройке библиотеки (`Configure`)
+   и остальным действиям из прежнего системного меню — без отдельного верхнеуровневого пункта
+   `Library`. Заголовок `Library tools` (не `Library`) выбран, чтобы в раскрытом меню не было
+   второй подписи `Library`.
+4. **Закрытие `Menu`:** раскрытие/сворачивание по-прежнему только меняет `m_expandProgress` и
+   состояние кнопок; геометрия верхней панели и панельных кнопок не зависит от открытых подменю,
+   поэтому при закрытии `Menu` панель возвращается в прежнее состояние без смещения кнопок.
+   `layoutButtons()` пересчитывает `m_buttons` при каждой перерисовке.
+
+**Проверка include (обязательная).** Классы, использованные как полный тип:
+- `ActionContainer` (`m_actionManager->actionContainer(...)`, вызов `->menu()`) — в файле уже был
+  `#include <utils/actions/actioncontainer.h>` (строка 12) и уже использовался как полный тип в
+  `openMenu` (`auto* container = ...; container->menu()`), новый include не нужен.
+- `QMenu` (`QMenu* systemMenu`, `systemMenu->actions()`, `menu->addMenu(...)`, `addActions`) —
+  `#include <QMenu>` уже был (строка 20).
+- `QAction` (`actions()` возвращает `QList<QAction*>`) — приходит через `<QMenu>`
+  (`<QtWidgets/qmenu.h>` включает `<QtGui/qaction.h>`), и в файле уже используется
+  (`QAction::triggered`). Новый include не нужен.
+- `QList` (`systemMenu->actions()`) — через `<QMenu>`; `isEmpty()`/`addActions()` — методы
+  `QList`/`QWidget`, заголовки уже подключены.
+- `QString` (`tr("Library tools")`), `Constants::Menus::Library` — из уже подключённых
+  `topmenuwidget.h` / `<gui/guiconstants.h>` и `using namespace Qt::StringLiterals`.
+- Новых типов fooyin не вводилось, API не выдумывался: использованы существующие
+  `ActionManager::actionContainer`, `ActionContainer::menu`, `QMenu::addMenu`,
+  `QMenu::addActions`, `QMenu::actions`.
+
+**Локально не собрано** (правило 2). На компьютер человека ничего не устанавливалось (правило 1).
+Commit и Push — за человеком (сообщение: «Hide the system Library menu from the top menu»).
+
+**Что НЕ проверено.**
+- Компиляция и линковка не запускались ни локально (правило 2 — сборка запрещена), ни на GitHub.
+  В частности компилятором не проверено, что `ActionContainer*` из `actionContainer()` доступен
+  для `menu()` (`QMenu*`) в этом файле так же, как в существующей ветке `else if`.
+- Визуально не проверено главное: исчез ли дубль `Library` в раскрытом `Menu` и не появляется ли
+  второй `Library` внутри подменю `Options`; что `Library tools` содержит все шесть-семь действий
+  прежнего системного меню (включая `Cancel current scan`, который в fooyin скрыт по умолчанию, и
+  `Database` как вложенное подменю).
+- Не проверено, что `addActions` не «забирает» действия у системного меню насовсем: `QMenu` в
+  fooyin — общий объект контейнера (`ActionContainer`), и перенесённые `QAction` остаются в его
+  списке; в Qt один и тот же `QAction` можно показывать в нескольких меню. Если после переноса
+  системное меню потеряет пункты (или наоборот, подменю окажется пустым), надо заменить `addActions`
+  на копирование подменю через `addMenu(systemMenu)`.
+- Не проверено, как выглядит подменю `Library tools` в `Options`: порядок пунктов, разделители
+  и вложенное `Database` берутся из системного меню как есть.
+- Не проверено закрытие `Menu`: смещения панельных кнопок не ожидается (геометрия считается
+  заново в `layoutButtons()`), но на живом окне это не смотрелось.
+
 
 
 

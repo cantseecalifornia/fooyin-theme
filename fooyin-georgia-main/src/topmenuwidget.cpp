@@ -44,7 +44,8 @@ const QString BiographyKey{u"Biography"_s};
 const QString PlaylistKey{u"Playlist"_s};
 const QString RatingKey{u"Rating"_s};
 
-// Expanded top menu buttons (Georgia: File, Edit, View, Playback, Media, Help, Playlists, Options)
+// Expanded top menu buttons. The system Library menu is intentionally absent: the panel already
+// has its own Library button, and the menu's actions are offered from Options instead (see openMenu).
 struct MenuButton
 {
     const char* label;
@@ -53,8 +54,7 @@ struct MenuButton
 constexpr std::array MenuButtons{
     MenuButton{"File", Fooyin::Constants::Menus::File},         MenuButton{"Edit", Fooyin::Constants::Menus::Edit},
     MenuButton{"View", Fooyin::Constants::Menus::View},         MenuButton{"Layout", Fooyin::Constants::Menus::Layout},
-    MenuButton{"Playback", Fooyin::Constants::Menus::Playback}, MenuButton{"Library", Fooyin::Constants::Menus::Library},
-    MenuButton{"Help", Fooyin::Constants::Menus::Help},
+    MenuButton{"Playback", Fooyin::Constants::Menus::Playback}, MenuButton{"Help", Fooyin::Constants::Menus::Help},
 };
 
 bool isMenuButton(const QString& key)
@@ -823,6 +823,16 @@ void TopMenuWidget::openMenu(int index)
         bioOnline->setChecked(m_theme->settings()->fileValue(u"Georgia/BiographyOnline"_s, true).toBool());
         QObject::connect(bioOnline, &QAction::toggled, this,
                          [this](bool checked) { m_theme->settings()->fileSet(u"Georgia/BiographyOnline"_s, checked); });
+
+        // The panel already has its own Library button, so the system Library menu is not shown as a
+        // top-level entry of the expanded Menu (two "Library" labels side by side). Its actions
+        // stay reachable here: scanning, searching and the library settings page.
+        if(auto* libraryContainer = m_actionManager->actionContainer(Constants::Menus::Library)) {
+            if(QMenu* systemMenu = libraryContainer->menu(); systemMenu && !systemMenu->actions().isEmpty()) {
+                QMenu* libraryMenu = menu->addMenu(tr("Library tools"));
+                libraryMenu->addActions(systemMenu->actions());
+            }
+        }
     }
     else if(auto* container = m_actionManager->actionContainer(Id{btn.key.mid(5).toLatin1().constData()})) {
         menu = container->menu();
