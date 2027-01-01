@@ -9,6 +9,7 @@
 #include <core/player/playercontroller.h>
 #include <core/playlist/playlist.h>
 #include <core/playlist/playlisthandler.h>
+#include <gui/coverprovider.h>
 #include <utils/settings/settingsmanager.h>
 
 #include <QChar>
@@ -19,9 +20,12 @@
 #include <QMouseEvent>
 #include <QPaintEvent>
 #include <QPainter>
+#include <QPainterPath>
+#include <QPen>
 #include <QRectF>
 #include <QResizeEvent>
 #include <QShowEvent>
+#include <QSize>
 #include <QString>
 #include <QWheelEvent>
 
@@ -49,14 +53,25 @@ QString formatDuration(uint64_t ms)
 } // namespace
 
 namespace Fooyin::Georgia {
-UpNextWidget::UpNextWidget(GeorgiaTheme* theme, PlaylistHandler* playlistHandler, QWidget* parent)
+UpNextWidget::UpNextWidget(GeorgiaTheme* theme, PlaylistHandler* playlistHandler, CoverRepository* coverRepository,
+                           QWidget* parent)
     : FyWidget{parent}
     , m_theme{theme}
     , m_playlistHandler{playlistHandler}
+    , m_coverProvider{new CoverProvider(coverRepository, this)}
 {
     setAttribute(Qt::WA_OpaquePaintEvent);
     setMouseTracking(true);
     setFocusPolicy(Qt::NoFocus);
+    m_coverProvider->setUsePlaceholder(false);
+    // A cover that was still loading when the row was first drawn is delivered here: drop the cached
+    // "no cover" entry and repaint, so a failed request can be retried and a new cover shows up.
+    QObject::connect(m_coverProvider, &CoverProvider::coverAdded, this, [this](const Track& track) {
+        const QString key = track.albumHash() + track.directory();
+        m_covers.remove(key);
+        m_coverRequests.remove(key);
+        update();
+    });
 
     QObject::connect(m_theme, &GeorgiaTheme::trackChanged, this, &UpNextWidget::requestRebuild);
     QObject::connect(m_theme, &GeorgiaTheme::compactModeChanged, this, &UpNextWidget::requestRebuild);
@@ -115,6 +130,8 @@ void UpNextWidget::requestRebuild()
     update();
 }
 
+// The page has no heading any more: the "Now playing" card sits at the ordinary panel margin, so the
+// list starts right under it (or right at the margin when nothing is playing).
 double UpNextWidget::rowHeight() const
 {
     return m_theme->scale(52);
@@ -122,11 +139,38 @@ double UpNextWidget::rowHeight() const
 
 double UpNextWidget::rowsTop() const
 {
-    const QFont headingFont = m_theme->helvetica(u"55 Roman"_s, m_theme->hdQhd4k(16, 17, 18));
-    const double headingH   = QFontMetricsF{headingFont}.height();
-    const double top        = m_theme->scale(18) + headingH + m_theme->scale(12);
-    const double artworkPos = m_hasCurrent ? top + m_theme->scale(76) + m_theme->scale(12) : top;
-    return artworkPos;
+    const double top = m_theme->scale(20);
+    return m_hasCurrent ? top + m_theme->scale(76) + m_theme->scale(12) : top;
+}
+
+// Row thumbnail: the cover is fetched through fooyin's own CoverProvider (the same asynchronous
+// thumbnail path PlaylistWidget and LibraryWidget use), cached by album, and scaled once. Until the
+// request completes an empty pixmap is returned and the row paints the neutral stub.
+QPixmap UpNextWidget::trackCover(const Track& track)
+{
+    const QString key = track.albumHash() + track.directory();
+    if(const auto it = m_covers.constFind(key); it != m_covers.cend()) {
+        return *it;
+    }
+    if(!m_coverRequests.contains(key)) {
+        m_coverRequests.insert(key);
+        const int artSize = m_theme->scaleI(40);
+        // same idiom as PlaylistWidget::groupCover: ask for the thumbnail at the screen's pixel density,
+        // so it is sharp on 125% / 150% Windows scaling
+        const QSize size = QSize{artSize, artSize} * devicePixelRatioF();
+        m_coverProvider->trackCoverThumbnailAsync(track, size).then(this, [this, key, size](const QPixmap& pix) {
+            QPixmap scaled;
+            if(!pix.isNull()) {
+                // Fill the square cover box and crop the centre when painting (as the library grid does)
+                const QSize target = pix.size().scaled(size, Qt::KeepAspectRatioByExpanding);
+                scaled             = pix.scaled(target, Qt::IgnoreAspectRatio, Qt::SmoothTransformation);
+                scaled.setDevicePixelRatio(devicePixelRatioF());
+            }
+            m_covers.insert(key, scaled);
+            update();
+        });
+    }
+    return {};
 }
 
 int UpNextWidget::totalRows() const
@@ -379,20 +423,11 @@ void UpNextWidget::paintEvent(QPaintEvent* /*event*/)
     const double margin   = m_theme->scale(20);
     const double contentW = std::max(0.0, static_cast<double>(width()) - margin * 2);
 
-    // * Section heading: "UP NEXT", upper case and letter-spaced, as ALBUM INFORMATION in Details * //
-    QFont headingFont = m_theme->helvetica(u"55 Roman"_s, m_theme->hdQhd4k(16, 17, 18));
-    headingFont.setLetterSpacing(QFont::AbsoluteSpacing, m_theme->scale(2));
-    const QFontMetricsF headingFm{headingFont};
-    const double headingH = headingFm.height();
-    const double headingY = m_theme->scale(18);
-    p.setFont(headingFont);
-    p.setPen(Glass::mutedText());
-    p.drawText(QRectF{margin, headingY, contentW, headingH}, Qt::AlignLeft | Qt::AlignVCenter, u"UP NEXT"_s);
-
-    // * Now playing: the current track, accented, with a side marker * //
+    // * Now playing: the current track, accented, with a side marker. There is no heading above it,
+    // * so the card starts at the ordinary panel margin. * //
     const double rowsTopPx = rowsTop();
     if(m_hasCurrent) {
-        const double npTop  = headingY + headingH + m_theme->scale(12);
+        const double npTop  = margin;
         const double npH    = m_theme->scale(76);
         const QRectF npRect{margin, npTop, contentW, npH};
 
@@ -459,23 +494,24 @@ void UpNextWidget::paintEvent(QPaintEvent* /*event*/)
     }
 
     const double rh        = rowHeight();
-    const QFont indexFont  = m_theme->font(u"Segoe UI"_s, {}, m_theme->hdQhd4k(12, 13, 13));
     const QFont titleFont  = m_theme->font(u"Segoe UI"_s, {}, m_theme->hdQhd4k(16, 17, 18));
     const QFont artistFont = m_theme->font(u"Segoe UI"_s, {}, m_theme->hdQhd4k(13, 14, 14));
     const QFont durFont    = m_theme->font(u"Segoe UI"_s, {}, m_theme->hdQhd4k(12, 13, 13));
-    const QFontMetricsF indexFm{indexFont};
     const QFontMetricsF titleFm{titleFont};
     const QFontMetricsF artistFm{artistFont};
     const QFontMetricsF durFm{durFont};
 
-    const double indexW = std::max(indexFm.horizontalAdvance(u"+50"_s), indexFm.horizontalAdvance(u"+1"_s))
-                        + m_theme->scale(14);
+    // The cover takes the place the "+1, +2, ..." offset used to have. A missing cover is painted as a
+    // neutral grey stub of the same size, so the text column never shifts.
+    const double coverSize = m_theme->scale(40);
+    const double coverGap  = m_theme->scale(14);
+    const double coverRadius = m_theme->scale(5);
     // Queue rows carry a small "Queue" badge before the duration; plain playlist rows do not.
     const double queueW   = m_theme->scale(54);
     const double durW     = m_theme->scale(60);
     const double badgeGap = m_theme->scale(12);
-    const double textX    = margin + indexW;
-    const double maxTextW = std::max(0.0, contentW - indexW - durW - badgeGap);
+    const double textX    = margin + coverSize + coverGap;
+    const double maxTextW = std::max(0.0, contentW - coverSize - coverGap - durW - badgeGap);
 
     const int first = std::max(0, static_cast<int>(std::floor(m_scroll / rh)));
     for(int i{first}; i < static_cast<int>(m_rows.size()); ++i) {
@@ -493,10 +529,27 @@ void UpNextWidget::paintEvent(QPaintEvent* /*event*/)
             p.drawRect(rowRect);
         }
 
-        // +1, +2, ... : the playback offset, muted
-        p.setFont(indexFont);
-        p.setPen(Glass::mutedText());
-        p.drawText(QRectF{margin, y, indexW, rh}, Qt::AlignLeft | Qt::AlignVCenter, u"+%1"_s.arg(i + 1));
+        // Track cover in place of the old "+1, +2, ..." offset; a grey stub of the same box until the
+        // cover arrives, so the title/artist column never shifts.
+        const QRectF coverRect{margin, y + (rh - coverSize) / 2.0, coverSize, coverSize};
+        const QPixmap cover = trackCover(row.track);
+        QPainterPath coverClip;
+        coverClip.addRoundedRect(coverRect, coverRadius, coverRadius);
+        p.save();
+        p.setClipPath(coverClip);
+        p.fillRect(coverRect, QColor{120, 124, 130});
+        if(!cover.isNull()) {
+            p.setRenderHint(QPainter::SmoothPixmapTransform);
+            // Centre crop of the square thumbnail (the pixmap is already scaled to cover the box)
+            const double side = std::min(cover.width(), cover.height());
+            const QRectF source{(cover.width() - side) / 2.0, (cover.height() - side) / 2.0, side, side};
+            p.drawPixmap(coverRect, cover, source);
+        }
+        p.restore();
+        // Hairline around the cover, so the stub and light covers keep their edge on the backdrop.
+        p.setBrush(Qt::NoBrush);
+        p.setPen(QPen{Glass::line(), 1.0});
+        p.drawRoundedRect(coverRect.adjusted(0.5, 0.5, -0.5, -0.5), coverRadius, coverRadius);
 
         const Track& t       = row.track;
         const QString title  = t.effectiveTitle();
