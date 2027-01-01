@@ -250,8 +250,10 @@ void GeorgiaTheme::showAlbumInLibrary(const Track& track)
     emit libraryAlbumRequested(track);
 }
 
-// Compact layout: the top menu's Playlist button (it replaces Biography there) opens the playlist as
-// a full page instead of the album art. It closes the other panel pages, and they close it.
+// Compact layout: the top menu's "Up Next" button (it replaces Biography there) opens the Up Next
+// page as a full page instead of the album art. The state is still called the playlist page: Up Next
+// took the place of the playlist widget on that page (task 6, TASKS_6.md). It closes the other panel
+// pages, and they close it.
 void GeorgiaTheme::setPlaylistShown(bool shown)
 {
     if(shown && (m_detailsShown || m_lyricsShown || m_sidePanel != SidePanel::Playlist)) {

@@ -2117,6 +2117,165 @@ Commit и Push — за человеком (сообщение: «Hide the syste
 - Не проверено закрытие `Menu`: смещения панельных кнопок не ожидается (геометрия считается
   заново в `layoutButtons()`), но на живом окне это не смотрелось.
 
+## Up Next: API (шаг 0, TASKS_6.md)
+
+Источник: исходники fooyin тега **v0.15.1** на GitHub (include/core/..., src/core/...), сверено
+с установленной у человека версией 0.15.1. Ничего локально не собиралось.
+
+1. **Текущий список и индекс.** `PlaylistHandler::activePlaylist()` возвращает `Playlist*`, у него
+   `tracks()` / `playlistTracks()` / `trackCount()` / `currentTrackIndex()` / `currentTrack()` /
+   `playlistTrack(int)`. Индекс текущего трека в списке — `Playlist::currentTrackIndex()` либо
+   `PlayerController::currentPlaylistTrack().indexInPlaylist` (это `PlaylistTrack` из
+   `PlayerController::currentPlaylistTrack()`; поля `playlistId`, `entryId`, `indexInPlaylist`).
+   `PlaylistWidget` берёт плейлист так: `CurrentPlaylistController::currentPlaylist()` (если есть) →
+   `PlaylistHandler::activePlaylist()` → `playlistByIndex(0)` (playlistwidget.cpp:423–439), а
+   `play()`/`playIndex()`/`LowerBarWidget` для вперёд-назад используют `PlayerController::next()`,
+   `previous()`, `playMode()`; кнопка режима в `lowerbarwidget.cpp` (около 1281) читает
+   `player->playMode()` и пишет `player->setPlayMode(next)`. Сигнал смены режима —
+   `PlayerController::playModeChanged(PlayModes)`.
+2. **Режимы воспроизведения** — `Playlist::PlayMode` (include/core/playlist/playlist.h):
+   `Default=0, RepeatPlaylist=1, RepeatAlbum=2, RepeatTrack=4, ShuffleAlbums=8, ShuffleTracks=16,
+   Random=32`; текущий — `PlayerController::playMode()`. Нижняя панель перебирает
+   Default → RepeatPlaylist → RepeatTrack → ShuffleTracks → Default.
+3. **Порядок при shuffle — ЗАРАНЕЕ ИЗВЕСТЕН.** `PlaylistPrivate` хранит готовую перемешанную
+   перестановку индексов `m_trackShuffleOrder` (`Playlist::Private`; создаётся
+   `PlaylistPrivate::createShuffleOrder()` через `PlaybackOrder::shuffledTrackIndexes(trackCount,
+   currentIndex)` — src/core/playback/playbackorder.cpp, — и поворачивается так, чтобы текущий
+   трек был первым). Следующий индекс при `ShuffleTracks` — `handleTrackShuffle(delta, mode, onlyCheck)`
+   (src/core/playlist/playlist.cpp): `m_trackShuffleIndex + delta` в этой перестановке; для
+   `ShuffleAlbums` — `m_albumShuffleOrder` (группы альбомов, тоже лежит заранее). `Playlist::nextIndexFrom(currentIndex, delta, mode)` делает предпросмотр **без изменения состояния**
+   (сохраняет/восстанавливает `NavigationState`), `Playlist::nextTrackFrom(...)` — то же для трека.
+   `Playlist::nextTrack(delta, mode)` — предпросмотр от текущего индекса. **Важно:** только
+   `Playlist::Random` и shuffle-внутри-альбома (`RepeatAlbum | ShuffleTracks`, там
+   `getRandomIndexInAlbum()` вызывает `std::random_device` в момент перехода) выбирают трек
+   случайно в момент перехода; для `ShuffleTracks` порядок фиксированный.
+   Проверено: `PlayerController` сам предсказывает следующий трек через
+   `PlaylistHandler::peekRelativeTrack(mode, 1)` → `PlaylistNavigator::previewRelativeTrack` →
+   `Playlist::nextIndex(delta, mode)` (playlisthandler.cpp; playbackordernavigator.cpp).
+4. **Ручная очередь.** `PlayerController::playbackQueue()` возвращает `const PlaybackQueue&`:
+   `items()` (каждый `PlaybackQueueItem{id, track (PlaylistTrack), origin, sourceOrder}`),
+   `tracks()`, `track(i)`, `item(i)`, `trackCount()`, `empty()`, `currentIndex()`,
+   `currentItemId()`, `relativeItem(delta, mode)`. Сигналы: `trackQueueChanged(removed, added)`,
+   `tracksQueued(tracks, index)`, `tracksDequeued(tracks)`, `trackIndexesDequeued(indexes)`,
+   `playbackQueueModeChanged(PlaybackQueueMode)`, `playbackSnapshotChanged`. Два режима
+   `PlaybackQueueMode`: `PlaylistWithOverrides` (очередь поверх списка; при старте трека из очереди
+   он удаляется из очереди — `commitCurrentTrack`) и `QueueAsPlaybackSource` (очередь — источник
+   воспроизведения, сыгранные остаются с курсором, см. `pruneHistory`).
+5. **Запуск конкретного трека списка.** `PlaylistWidget::playIndex(index)` (playlistwidget.cpp:1800):
+   `Playlist* pl = playlist(); pl->changeCurrentIndex(index); m_theme->player()->startPlayback(pl);`
+   (`PlayerController::startPlayback(Playlist*)`). Для трека из очереди — `PlayerController::playQueueItem(PlaybackQueueItemId)`.
+6. **Сигналы для обновления.** Смена трека — `PlayerController::currentTrackChanged(Track)` и
+   `playlistTrackChanged/Updated(PlaylistTrack)` (и `GeorgiaTheme::trackChanged`); смена/изменение
+   списка — `PlaylistHandler::tracksAdded/tracksRemoved/tracksPatched/tracksChanged/tracksUpdated`,
+   `playlistUpdated`, `activePlaylistChanged`, `playlistsPopulated`; смена режима —
+   `PlayerController::playModeChanged`; очередь — см. п. 4.
+
+**Точка решения (п. 3): порядок при shuffle доступен заранее** (перестановка `m_trackShuffleOrder`),
+поэтому шаги 1–3 реализованы. Проверка `Playlist::nextIndexFrom()`: она возвращает индекс на
+расстоянии `delta` без изменения перестановки, и это тот самый порядок, который потом сыграет
+(`PlayerController` использует `nextTrackChangeFrom`/`nextIndexFrom`), то есть показанное совпадает
+с воспроизводимым. Исключённые треки (`_PLAYBACK_EXCLUSION`) `nextIndexFrom` пропускает сам.
+
+## Задача 6 (TASKS_6.md): страница Up Next (шаг 1–3, локально не собрано)
+
+Новый файл `src/upnextwidget.h/.cpp` (класс `UpNextWidget`, `FyWidget`), добавлен в `SOURCES`
+в `CMakeLists.txt`. Подключён в `georgiaplugin.cpp` (аргумент конструктора `MainPanelWidget`) и в
+`mainpanelwidget.h/.cpp` (поле `m_upNext`). В компактном режиме страница «Up Next» заменяет
+`PlaylistWidget` на полноэкранной странице; в обычном режиме `PlaylistWidget` жив и работает как
+раньше. Кнопка в верхней панели — та же кнопка в слоте `Biography`; её подпись осталась
+прежней, `Playlist` (правка после отчёта: человек попросил оставить старое название), поэтому
+`topmenuwidget.cpp` остался на `PlaylistKey`, и `openMenu` по-прежнему ловит `"Playlist"_L1`;
+меняется только то, что страница за кнопкой — `UpNextWidget`, а не `PlaylistWidget`. При
+выключенном компактном режиме возвращается `Biography`.
+`GeorgiaTheme::playlistShown()/setPlaylistShown()` не переименованы (как разрешено заданием),
+у них и у `m_playlistShown`/`m_sidePanel` добавлен комментарий, что в компактном режиме это
+страница Up Next.
+
+**Данные.** `UpNextWidget::rebuild()` (вызывается лениво при отрисовке/наведении/двойном клике,
+постановка в очередь через `requestRebuild()`):
+- текущий трек — `m_theme->track()`/`isPlaying()`, рисуется отдельной акцентной строкой;
+- ручная очередь — `player->playbackQueue()`: в `QueueAsPlaybackSource` берутся треки **после
+  курсора** (`currentIndex()+1`) — сыгранные остаются в очереди до курсора; в
+  `PlaylistWithOverrides` стартующий трек из очереди удаляется, поэтому берутся все её треки.
+  Строки помечаются словом `Queue`; если очередь — источник воспроизведения, список на ней и
+  кончается (после очереди fooyin плейлист не продолжает);
+- `RepeatTrack` → сообщение `Repeat track is on`; `Random` → сообщение, что следующий трек
+  выбирается случайно; `RepeatAlbum | ShuffleTracks` → сообщение про shuffle внутри альбома
+  (там действительно случайный выбор в момент перехода);
+- дальше по списку: шаг за шагом `playlist->nextIndexFrom(index, 1, mode)` от индекса текущего
+  трека (ровно так же, как `PlaybackOrderNavigator::advancePlaybackRelativeTrack` идёт по одному
+  треку; весь список не копируется, максимум `MaxUpcoming = 50`). Текущий трек и уже показанные
+  пропускаются: перебор останавливается, когда `nextIndexFrom` снова приходит к уже виденному
+  индексу (конец перестановки при shuffle без повтора, полный оборот повтора списка, оборот внутри
+  альбома при `RepeatAlbum`). Так каждый оставшийся трек показан один раз, в порядке
+  воспроизведения. Плейлист — `currentPlaylistTrack().playlistId` → `playlistById`, иначе
+  `activePlaylist()`. Для трека из очереди ссылка на плейлист учитывается только при включённом
+  `Settings::Core::FollowPlaybackQueue` (так же решает и `PlayerController`); выключенная настройка
+  означает: очередь идёт, потом продолжается активный плейлист.
+- Пейнт: фон `m_theme->backdrop()->paint(p, this)`, заголовок `UP NEXT` с
+  `QFont::AbsoluteSpacing 2`, цвет `Glass::mutedText()`, текущий трек — `Glass::rowAccent(accent)`
+  с боковой полосой accent и подписью `Now playing`, строки по 52 логических px: `+1, +2, ...`
+  приглушённым, название 16 светлым, артист 13 приглушённым, справа длительность; наведение
+  `Glass::hover()`; без разделителей и без обложек; пусто — по центру `Nothing up next`;
+  прокрутка колесом и тонкий ползунок `Glass::scrollbar()`; двойной клик — `changeCurrentIndex` +
+  `startPlayback(playlist)` (как `PlaylistWidget::playIndex`), для строки очереди — `playQueueItem`.
+- Сигналы: `GeorgiaTheme::trackChanged/compactModeChanged`, `Backdrop::changed`,
+  `PlayerController::playStateChanged/playModeChanged/playbackQueueModeChanged/trackQueueChanged/
+  tracksQueued/tracksDequeued/trackIndexesDequeued`, `PlaylistHandler` (tracksAdded/Removed/Patched/
+  Changed/Updated, playlistUpdated/Removed/Added, activePlaylistChanged, playlistsPopulated).
+  Перестройка отложена до кадра, поэтому пачка сигналов не даёт N пересчётов.
+
+**Проверка include (обязательная по TASKS_6.md).** Классы, использованные как полный тип, и их
+заголовки в `upnextwidget.cpp`: `Backdrop` (`paint`, `changed`) — `"backdropwidget.h"`;
+`Glass` — `"glassstyle.h"`; `GeorgiaTheme` — `"georgiatheme.h"`; `Playlist`, `PlaylistTrack` —
+`<core/playlist/playlist.h>`; `PlaylistHandler`, сигналы — `<core/playlist/playlisthandler.h>`;
+`PlayerController`, `Player::PlayState` — `<core/player/playercontroller.h>`; `PlaybackQueue`,
+`PlaybackQueueItem`, `PlaybackQueueMode` — `<core/player/playbackqueue.h>`; `Track` —
+`<core/track.h>` через `upnextwidget.h`; `QColor`, `QEvent`, `QFont`, `QFontMetricsF`, `QMouseEvent`,
+`QPaintEvent`, `QPainter`, `QRectF`, `QResizeEvent`, `QShowEvent`, `QString`,
+`QWheelEvent`, `QChar` (через QString) — подключены явно; `Settings::Core::FollowPlaybackQueue` —
+`<core/coresettings.h>` и `<utils/settings/settingsmanager.h>` (вызов `m_theme->settings()->value<...>()`). В `upnextwidget.h`: `Track`,
+`FyWidget`, `QPointF`, `QString`, `cstdint`, `vector` — явно; `QMouseEvent/QPaintEvent/QResizeEvent/
+QShowEvent/QWheelEvent/QEvent` — forward-объявлений достаточно (только указатели в объявлениях).
+`QAbstractAnimation` не используется. `TASKS_6.md` — в `CMakeLists.txt` новых `.cpp` больше нет.
+`std::clamp/max/floor` — `<algorithm>`, `<cmath>`; `uint64_t` — `<cstdint>`.
+API не выдумывался: `Playlist::nextIndexFrom/playlistTrack/changeCurrentIndex/currentTrackIndex/
+trackCount`, `PlaylistHandler::activePlaylist/playlistById`, `PlayerController` (`currentPlaylistTrack`,
+`playbackQueue`, `playbackQueueMode`, `currentIsQueueTrack`, `playMode`, `startPlayback`,
+`playQueueItem`), `PlaybackQueue` (`empty/items/trackCount/item/currentIndex`), сигналы — все
+найдены в заголовках v0.15.1 и в существующем коде.
+
+**Другие правки для подключения:** `mainpanelwidget.h/.cpp` (аргумент и поле `m_upNext`,
+`updatePanels`/`resizeEvent`: `playlistPage` скрывает `PlaylistWidget` и показывает
+`UpNextWidget`, который занимает `rect()`); `mainpanelwidget.cpp` include `"upnextwidget.h"` —
+тип используется как полный (`setParent`, `setVisible`, `setGeometry`), поэтому нужен;
+`georgiaplugin.cpp` include `"upnextwidget.h"` + создание; `topmenuwidget.cpp/.h` — только
+комментарии (подпись и ключ `Playlist` не менялись); `georgiatheme.cpp/.h` — только комментарии;
+`CMakeLists.txt` — два файла в SOURCES.
+
+**Что НЕ проверено.**
+- Компиляция и линковка не запускались ни локально (правило 2), ни на GitHub.
+- Визуально не проверено: как выглядит страница в реальном окне, длинные названия/артисты,
+  читаемость на светлых обложках; не перекрывает ли акцентная строка заголовок при малой высоте.
+- Не проверено, что `QString` с `u"+%1"_s` и `QFont::AbsoluteSpacing` компилируются в этой
+  конфигурации (в коде проекта уже используется `QFont::AbsoluteSpacing` в detailswidget.cpp;
+  `arg` с `QChar` — в playlistwidget.cpp).
+- Не проверено, что ленивая перестройка в `paintEvent()` не даёт мерцания при смене трека и что
+  `update()` из сигнала `Backdrop::changed` не перестраивает список слишком часто (перестройка
+  идёт только при `m_pendingRebuild`, то есть максимум раз на кадр).
+- Не проверено, что кнопка `Playlist` действительно показывает `UpNextWidget` (видимость
+  `playlistPage` в `updatePanels` переключается по `playlistShown()`), и что в широком режиме
+  ничего не сломалось (там остаётся `PlaylistWidget`).
+- Не проверено, что при `QueueAsPlaybackSource` ручная очередь показывается верно: fooyin
+  оставляет сыгранные треки перед курсором, мы их исключаем, но на живой очереди не смотрелось.
+- Не проверено, что при `Random` (режим) на странице нет списка, а при `ShuffleTracks` порядок
+  действительно совпадает с порядком `nextTrackChangeFrom`/`nextIndexFrom` на живой библиотеке;
+  логика сверена по исходникам playlist.cpp (`m_trackShuffleOrder`, `getNextIndexFrom`) и
+  playbackordernavigator.cpp.
+- `repeat track` в комбинации с непустой очередью: сообщение появляется после строк очереди (в
+  очередь треки сыграют раньше), это соответствует правилу «очередь первой», но визуально не
+  проверялось.
+
 
 
 

@@ -9,6 +9,7 @@
 #include "librarywidget.h"
 #include "lyricswidget.h"
 #include "playlistwidget.h"
+#include "upnextwidget.h"
 
 #include <QDir>
 #include <QFile>
@@ -66,17 +67,20 @@ private:
 
 namespace Fooyin::Georgia {
 MainPanelWidget::MainPanelWidget(GeorgiaTheme* theme, ArtworkWidget* artwork, PlaylistWidget* playlist,
-                                 DetailsWidget* details, BiographyWidget* biography, FyWidget* library, QWidget* parent)
+                                 UpNextWidget* upNext, DetailsWidget* details, BiographyWidget* biography,
+                                 FyWidget* library, QWidget* parent)
     : FyWidget{parent}
     , m_theme{theme}
     , m_details{details}
     , m_artwork{artwork}
     , m_playlist{playlist}
+    , m_upNext{upNext}
     , m_lyrics{new LyricsWidget(theme, this)}
     , m_biography{biography}
     , m_library{library}
 {
     m_biography->setParent(this);
+    m_upNext->setParent(this);
     if(m_library) {
         m_library->setParent(this); // GeorgiaLibrary draws itself with the Georgia palette
     }
@@ -159,14 +163,16 @@ void MainPanelWidget::updatePanels()
     const bool lyricsVisible = m_theme->lyricsShown() && m_theme->isPlaying();
     const auto side          = m_theme->sidePanel();
     const bool details       = m_theme->detailsShown();
-    // Compact layout: the top menu's Playlist button shows the queue as a full page; the playlist is
-    // otherwise hidden there (the album art fills the window).
-    const bool playlistPage  = compact && m_theme->playlistShown() && !details;
-    const bool showPlaylist  = (!compact && !details && side == GeorgiaTheme::SidePanel::Playlist) || playlistPage;
-    const bool showLibrary   = !details && side == GeorgiaTheme::SidePanel::Library && m_library;
-    const bool showBio       = !details && side == GeorgiaTheme::SidePanel::Biography;
-    const bool changing      = m_details->isVisible() != details || m_lyrics->isVisible() != lyricsVisible
-                       || m_playlist->isVisible() != showPlaylist || m_biography->isVisible() != showBio
+    // Compact layout: the top menu's "Playlist" button (labelled Up Next there) opens the Up Next page
+    // as a full page; the playlist widget itself stays hidden (the album art fills the window). The
+    // wide layout keeps the playlist beside the art, as before.
+    const bool playlistPage = compact && m_theme->playlistShown() && !details;
+    const bool showPlaylist = !compact && !details && side == GeorgiaTheme::SidePanel::Playlist;
+    const bool showLibrary  = !details && side == GeorgiaTheme::SidePanel::Library && m_library;
+    const bool showBio      = !details && side == GeorgiaTheme::SidePanel::Biography;
+    const bool changing     = m_details->isVisible() != details || m_lyrics->isVisible() != lyricsVisible
+                       || m_playlist->isVisible() != showPlaylist || m_upNext->isVisible() != playlistPage
+                       || m_biography->isVisible() != showBio
                        || (m_library && m_library->isVisible() != showLibrary);
     QPixmap before;
     if(isVisible() && changing && width() > 0 && height() > 0) {
@@ -182,8 +188,10 @@ void MainPanelWidget::updatePanels()
         m_library->setGeometry(fullLibrary ? rect() : QRect{half, 0, width() - half, height()});
     }
     m_playlist->setVisible(showPlaylist);
-    // the playlist page fills the panel; the wide layout puts the playlist in the right half
-    m_playlist->setGeometry(playlistPage ? rect() : QRect{half, 0, width() - half, height()});
+    m_playlist->setGeometry(QRect{half, 0, width() - half, height()});
+    // the compact Up Next page fills the panel
+    m_upNext->setVisible(playlistPage);
+    m_upNext->setGeometry(rect());
     m_biography->setVisible(showBio);
     if(m_library) {
         m_library->setVisible(showLibrary);
@@ -310,8 +318,9 @@ void MainPanelWidget::resizeEvent(QResizeEvent* event)
     const bool compact = m_theme->compactMode();
     // Compact layout: the album art takes the whole panel instead of the left half.
     m_artwork->setGeometry(compact ? rect() : QRect{0, 0, half, height()});
-    const bool playlistPage = compact && m_theme->playlistShown() && !m_theme->detailsShown();
-    m_playlist->setGeometry(playlistPage ? rect() : QRect{half, 0, width() - half, height()});
+    // Compact layout: the Up Next page fills the panel instead of the playlist (it is shown by updatePanels)
+    m_playlist->setGeometry(QRect{half, 0, width() - half, height()});
+    m_upNext->setGeometry(rect());
     m_biography->setGeometry(half, 0, width() - half, height());
     if(m_explorer) {
         m_explorer->setGeometry(rect());

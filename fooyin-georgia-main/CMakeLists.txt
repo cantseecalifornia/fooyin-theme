@@ -45,6 +45,8 @@ create_fooyin_plugin(
         src/playlistwidget.h
         src/topmenuwidget.cpp
         src/topmenuwidget.h
+        src/upnextwidget.cpp
+        src/upnextwidget.h
 )
 
 # Environment-driven hooks used for headless visual testing; never enabled in release builds

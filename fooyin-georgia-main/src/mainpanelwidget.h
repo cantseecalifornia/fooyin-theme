@@ -10,6 +10,7 @@ class GeorgiaTheme;
 class LyricsWidget;
 class BiographyWidget;
 class PlaylistWidget;
+class UpNextWidget;
 
 /*!
  * Georgia-ReBORN's Default layout body: album art in the left half, playlist in the right half.
@@ -22,8 +23,8 @@ class MainPanelWidget : public FyWidget
 public:
     void setExplorer(ExplorerWidget* explorer);
 
-    MainPanelWidget(GeorgiaTheme* theme, ArtworkWidget* artwork, PlaylistWidget* playlist, DetailsWidget* details,
-                    BiographyWidget* biography, FyWidget* library, QWidget* parent = nullptr);
+    MainPanelWidget(GeorgiaTheme* theme, ArtworkWidget* artwork, PlaylistWidget* playlist, UpNextWidget* upNext,
+                    DetailsWidget* details, BiographyWidget* biography, FyWidget* library, QWidget* parent = nullptr);
 
     [[nodiscard]] QString name() const override;
     [[nodiscard]] QString layoutName() const override;
@@ -42,6 +43,8 @@ private:
     DetailsWidget* m_details;
     ArtworkWidget* m_artwork;
     PlaylistWidget* m_playlist;
+    //! compact layout: the full-page list on the "Playlist" button is Up Next, not the playlist widget
+    UpNextWidget* m_upNext;
     LyricsWidget* m_lyrics;
     BiographyWidget* m_biography;
     FyWidget* m_library; // GeorgiaLibrary

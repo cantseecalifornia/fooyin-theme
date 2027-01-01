@@ -106,7 +106,7 @@ TopMenuWidget::TopMenuWidget(GeorgiaTheme* theme, ActionManager* actionManager, 
     for(const QString& key : {MinimizeKey, MaximizeKey, CloseKey}) {
         m_buttons.push_back({key, captionGlyph(key)});
     }
-    // Compact layout: the same slot shows Playlist (the playlist page) instead of Biography.
+    // Compact layout: the same slot keeps the "Playlist" label and opens the Up Next page instead of Biography.
     updatePanelButtons();
 
     QObject::connect(m_theme, &GeorgiaTheme::paletteChanged, this, qOverload<>(&QWidget::update));
@@ -235,8 +235,9 @@ void TopMenuWidget::zeroLayoutMargin(bool zero)
     }
 }
 
-// Compact layout: the panel button that sits where Biography does opens the playlist page instead.
-// Biography itself is untouched: turning compact mode off restores its button and its panel.
+// Compact layout: the panel button that sits where Biography does keeps the "Playlist" label and
+// opens the Up Next page instead. Biography itself is untouched: turning compact mode off restores
+// its button and its panel.
 void TopMenuWidget::updatePanelButtons()
 {
     const bool compact = m_theme->compactMode();
@@ -686,9 +687,9 @@ void TopMenuWidget::openMenu(int index)
         m_theme->toggleSidePanel(GeorgiaTheme::SidePanel::Biography);
         return;
     }
-    // Compact layout: this button is "Playlist" and opens the playlist as a full page. Pressing it
-    // again returns to the album art, like the other panel buttons.
-    if(btn.key == "Playlist"_L1) {
+    // Compact layout: this button is labelled "Playlist" and opens the Up Next page as a full page.
+    // Pressing it again returns to the album art, like the other panel buttons.
+    if(btn.key == PlaylistKey) {
         m_theme->setPlaylistShown(!m_theme->playlistShown());
         return;
     }

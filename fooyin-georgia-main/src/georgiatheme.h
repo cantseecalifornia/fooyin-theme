@@ -86,7 +86,10 @@ public:
     void setDetailsShown(bool shown);
     [[nodiscard]] bool lyricsShown() const; // grm.ui.displayLyrics
     void setLyricsShown(bool shown);
-    //! compact layout: the top menu's Playlist button opens the playlist as a full page over the art
+    //! compact layout: the top menu's "Up Next" button (the Biography slot there) opens the Up Next
+    //! page as a full page over the art. The name says "playlist" for historical reasons: the state
+    //! is now the Up Next page (see UpNextWidget); the playlist widget itself is only used in the
+    //! wide layout.
     [[nodiscard]] bool playlistShown() const;
     void setPlaylistShown(bool shown);
     //! 6в: the compact lower bar's artist line / track title was clicked, so the Library panel is

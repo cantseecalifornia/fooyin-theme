@@ -10,6 +10,7 @@
 #include "mainpanelwidget.h"
 #include "playlistwidget.h"
 #include "topmenuwidget.h"
+#include "upnextwidget.h"
 
 #include <core/plugins/coreplugincontext.h>
 #include <gui/layout/layoutprovider.h>
@@ -238,6 +239,7 @@ void GeorgiaPlugin::initialise(const GuiPluginContext& context)
                                                     new PlaylistWidget(m_theme, m_playlistHandler, ctx.playlistSelection,
                                                                        ctx.trackSelection, ctx.coverRepository,
                                                                        ctx.playlistInteractor),
+                                                    new UpNextWidget(m_theme, m_playlistHandler),
                                                     new DetailsWidget(m_theme), new BiographyWidget(m_theme), library);
             main->setExplorer(new ExplorerWidget(m_theme, m_library, ctx.trackSelection, ctx.coverRepository));
             return main;
